@@ -99,8 +99,9 @@ Roll back by configuration: set `providerStrategies.claude.fallbackStrategy` bac
 That single key restores the previous account choice (priority order through the fill-first
 branch, no new session pins; the scoped TTL becomes inert and existing pins are no longer read).
 It is not byte-identical to the previous build: the Claude Code session key (`claude:<uuid>`) still
-feeds OAuth session occupancy and `reserveOAuthSession`, and the selection header, failover log and
-session activity keep being written. The exact previous semantics come back only with the package
+feeds OAuth session occupancy and `reserveOAuthSession`, and the failover log and session activity
+keep being written. The `X-OmniRoute-Account-Selection` header is not sent under `priority`: it is
+built only when the strategy is `earliest-quota-renewal` (`src/sse/services/auth.ts`). The exact previous semantics come back only with the package
 rollback (`ROLLBACK.md` in the mission directory).
 
 Post-deploy watch: count `failover` events per account and per hour in `key_value` namespace
