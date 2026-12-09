@@ -255,16 +255,21 @@ for (const failed of [1, 2, 3]) {
 const RATE_LIMIT_WORDING =
   "This request would exceed your account's rate limit. Please try again later.";
 
-test("explicit Sonnet 5.5 is forwarded unchanged on the authorized Claude OAuth route", async () => {
+test("bare Sonnet 5.5 is forwarded unchanged on the restricted Claude OAuth route", async () => {
   const { key } = await pool();
   const sonnet = "claude-sonnet-5-5";
+  await h.settingsDb.updateSettings({ preferClaudeCodeForUnprefixedClaudeModels: true });
+  await h.apiKeysDb.updateApiKeyPermissions(key.id, {
+    modelAccessMode: "restricted",
+    allowedModels: ["claude/*"],
+  });
   const seen = install({
     messages: (_account, init) => {
       assert.equal(JSON.parse(String(init.body)).model, sonnet);
       return h.buildClaudeResponse("synthetic review", sonnet);
     },
   });
-  const response = await call(key.key, { ...body(), model: `claude/${sonnet}` });
+  const response = await call(key.key, { ...body(), model: sonnet });
   assert.equal(response.status, 200);
   assert.equal((await response.json()).model, sonnet);
   assert.deepEqual(seen.messages(), ["access-1"]);
