@@ -1,4 +1,5 @@
 import { FETCH_BODY_TIMEOUT_MS } from "../config/constants.ts";
+import { stripStaleEncodingHeaders } from "./upstreamResponseHeaders.ts";
 
 const MAX_ERROR_BODY_READ_MS = 5_000;
 const MAX_ERROR_BODY_BYTES = 256 * 1024;
@@ -20,7 +21,7 @@ export function restoreUpstreamErrorBody(response: Response, text: string | null
   return new Response(text === null ? null : new TextEncoder().encode(text), {
     status: response.status,
     statusText: response.statusText,
-    headers: response.headers,
+    headers: stripStaleEncodingHeaders(response.headers),
   });
 }
 

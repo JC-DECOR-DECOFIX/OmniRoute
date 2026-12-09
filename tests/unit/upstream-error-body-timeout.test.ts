@@ -7,6 +7,7 @@ process.env.FETCH_BODY_TIMEOUT_MS = "20";
 const { BaseExecutor } = await import("../../open-sse/executors/base.ts");
 const { AntigravityExecutor } = await import("../../open-sse/executors/antigravity.ts");
 const { parseUpstreamError } = await import("../../open-sse/utils/error.ts");
+const { restoreUpstreamErrorBody } = await import("../../open-sse/utils/upstreamErrorBody.ts");
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.ts");
 const {
   buildFinalAntigravityResult,
@@ -46,6 +47,35 @@ async function withWatchdog<T>(promise: Promise<T>, watchdogMs = 1_500): Promise
   } finally {
     clearTimeout(timer);
   }
+}
+
+for (const text of ['{"error":"cota esgotada"}', null]) {
+  test(`restored ${text === null ? "empty" : "complete"} upstream error strips stale body headers`, async () => {
+    const upstream = new Response("original", {
+      status: 429,
+      statusText: "Too Many Requests",
+      headers: {
+        "Content-Encoding": "gzip",
+        "Content-Length": "500",
+        "Transfer-Encoding": "chunked",
+        "Content-Type": "application/problem+json; charset=utf-8",
+        "Retry-After": "90",
+        "X-Request-Id": "synthetic-request",
+      },
+    });
+    const restored = restoreUpstreamErrorBody(upstream, text);
+
+    assert.equal(restored.status, 429);
+    assert.equal(restored.statusText, "Too Many Requests");
+    assert.equal(restored.headers.get("retry-after"), "90");
+    assert.equal(restored.headers.get("x-request-id"), "synthetic-request");
+    assert.equal(restored.headers.get("content-type"), "application/problem+json; charset=utf-8");
+    for (const header of ["content-encoding", "content-length", "transfer-encoding"]) {
+      assert.equal(restored.headers.has(header), false, `${header} describes the discarded body`);
+      assert.equal(upstream.headers.has(header), true, "input headers stay unchanged");
+    }
+    assert.equal(await restored.text(), text ?? "");
+  });
 }
 
 test("Claude executor stops waiting for a stalled 400 without retrying or changing status", async (t) => {
