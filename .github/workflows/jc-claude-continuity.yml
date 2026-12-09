@@ -57,4 +57,5 @@ jobs:
           tests/unit/database-settings-maintenance.test.ts
           tests/unit/silent-sse-close-7699.test.ts
           tests/unit/reject-management-password-as-apikey.test.ts
+          tests/unit/cli-machine-token-webpack.test.ts
           tests/unit/pack-artifact-policy.test.ts
