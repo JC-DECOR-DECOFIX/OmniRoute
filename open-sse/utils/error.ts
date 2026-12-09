@@ -481,7 +481,7 @@ export async function parseUpstreamError(response: Response, provider: string | 
   }
 
   // Parse Antigravity-specific retry time from error message
-  if (provider === "antigravity" && response.status === 429) {
+  if (provider === "antigravity" && response.status === 429 && !retryAfterMs) {
     retryAfterMs = parseAntigravityRetryTime(messageStr);
   }
 
@@ -579,6 +579,7 @@ export function createErrorResult(
   // Add retryAfterMs if available (for Antigravity quota errors)
   if (retryAfterMs) {
     result.retryAfterMs = retryAfterMs;
+    result.response.headers.set("Retry-After", String(Math.ceil(retryAfterMs / 1000)));
   }
 
   // Opt-in relay of the verbatim upstream error body (Claude Code auto-recover

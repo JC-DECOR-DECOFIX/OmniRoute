@@ -1,6 +1,10 @@
 import { HTTP_STATUS, FETCH_TIMEOUT_MS } from "../config/constants.ts";
 import { errorResponse } from "../utils/error.ts";
-import { readUpstreamErrorBody } from "../utils/upstreamErrorBody.ts";
+import {
+  discardUpstreamBody,
+  readUpstreamErrorBody,
+  restoreUpstreamErrorBody,
+} from "../utils/upstreamErrorBody.ts";
 import { markOpusRecoveryRejected } from "../utils/claudeUpstreamAccountFailure.ts";
 import { getRegistryEntry } from "../config/providerRegistry.ts";
 import {
@@ -1498,7 +1502,7 @@ export class BaseExecutor {
           // read avoids tee buffering and restarting the deadline for each heuristic.
           if (candidate !== inspectedResponse) {
             inspectedResponse = candidate;
-            inspectedText = await readUpstreamErrorBody(candidate).catch(() => null);
+            inspectedText = await readUpstreamErrorBody(candidate);
           }
           return inspectedText ?? "";
         };
@@ -1710,6 +1714,7 @@ export class BaseExecutor {
           response.status === HTTP_STATUS.RATE_LIMITED &&
           (retryAttemptsByUrl[urlIndex] ?? 0) < BaseExecutor.RETRY_CONFIG.maxAttempts
         ) {
+          discardUpstreamBody(response);
           retryAttemptsByUrl[urlIndex] = (retryAttemptsByUrl[urlIndex] ?? 0) + 1;
           const attempt = retryAttemptsByUrl[urlIndex];
           log?.debug?.(
@@ -1727,6 +1732,7 @@ export class BaseExecutor {
         }
 
         if (!skipUpstreamRetry && this.shouldRetry(response.status, urlIndex)) {
+          discardUpstreamBody(response);
           log?.debug?.("RETRY", `${response.status} on ${url}, trying fallback ${urlIndex + 1}`);
           lastStatus = response.status;
           continue;
@@ -1735,10 +1741,7 @@ export class BaseExecutor {
         if (response === inspectedResponse) {
           // Preserve the original HTTP status, headers and available diagnostics
           // for downstream classification; never turn a 4xx into a local 5xx.
-          response = new Response(
-            inspectedText === null ? null : new TextEncoder().encode(inspectedText),
-            { status: response.status, statusText: response.statusText, headers: response.headers }
-          );
+          response = restoreUpstreamErrorBody(response, inspectedText);
         }
         return { response, url, headers: finalHeaders, transformedBody: serializedBody };
       } catch (error) {

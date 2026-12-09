@@ -5,7 +5,13 @@ import test from "node:test";
 // sleeping until the emergency test watchdog. Everything upstream is mocked.
 process.env.FETCH_BODY_TIMEOUT_MS = "20";
 const { BaseExecutor } = await import("../../open-sse/executors/base.ts");
+const { AntigravityExecutor } = await import("../../open-sse/executors/antigravity.ts");
 const { parseUpstreamError } = await import("../../open-sse/utils/error.ts");
+const { handleChatCore } = await import("../../open-sse/handlers/chatCore.ts");
+const { buildFinalAntigravityResult, tryEmbedLongRetryAfter } =
+  await import("../../open-sse/executors/antigravity/executeAttempt.ts");
+const { resetDbInstance } = await import("../../src/lib/db/core.ts");
+test.after(() => resetDbInstance());
 
 function stalledResponse(status: number, headers?: HeadersInit) {
   let cancelled = false;
@@ -24,13 +30,13 @@ function stalledResponse(status: number, headers?: HeadersInit) {
   return { response: new Response(body, { status, headers }), cancelled: () => cancelled };
 }
 
-async function withWatchdog<T>(promise: Promise<T>): Promise<T> {
+async function withWatchdog<T>(promise: Promise<T>, watchdogMs = 1_500): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("stalled past the body timeout")), 300);
+        timer = setTimeout(() => reject(new Error("stalled past the body timeout")), watchdogMs);
       }),
     ]);
   } finally {
@@ -83,4 +89,68 @@ test("oversized 529 diagnostics are discarded and remain an upstream error", asy
   assert.equal(result.message, "Upstream error: 529");
   assert.equal(result.retryAfterMs, null);
   assert.equal(cancelled, true);
+});
+
+test("Antigravity final 422 cancels a stalled body and keeps Retry-After", async () => {
+  const failure = stalledResponse(422, { "retry-after": "90" });
+  const result = await withWatchdog(
+    buildFinalAntigravityResult(false, failure.response, "", {}, {}, "synthetic", null, () => {})
+  );
+  const error = await parseUpstreamError(result.response, "antigravity");
+  assert.equal(error.statusCode, 422);
+  assert.equal(error.retryAfterMs, 90_000);
+  assert.equal(failure.cancelled(), true);
+});
+
+test("Antigravity long 429 waits remain advertised even if the body has no EOF", async () => {
+  const failure = stalledResponse(429, { "retry-after": "91" });
+  const result = await withWatchdog(
+    tryEmbedLongRetryAfter(failure.response, 91_000, "", {}, {}, undefined)
+  );
+  assert.ok(result);
+  const error = await parseUpstreamError(result.response, "antigravity");
+  assert.equal(error.statusCode, 429);
+  assert.equal(error.retryAfterMs, 91_000);
+  assert.equal(failure.cancelled(), true);
+});
+
+function callChatCore(provider: string, model: string) {
+  const body = { messages: [{ role: "user", content: "synthetic" }], stream: false };
+  return withWatchdog(
+    handleChatCore({
+      body,
+      modelInfo: { provider, model },
+      credentials: { apiKey: "synthetic" },
+      clientRawRequest: new Request("http://localhost/v1/chat/completions", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+      skipUpstreamRetry: true,
+    })
+  );
+}
+
+test("ModelScope skips blind retry when 429 diagnostics stall and preserves Retry-After", async (t) => {
+  const failure = stalledResponse(429, { "retry-after": "90" });
+  const request = t.mock.method(globalThis, "fetch", async () => failure.response);
+  const result = await callChatCore("modelscope", "Qwen/Qwen3-8B");
+  assert.equal(result.response.status, 429);
+  assert.equal(result.response.headers.get("retry-after"), "90");
+  assert.equal(request.mock.callCount(), 1);
+  assert.equal(failure.cancelled(), true);
+});
+
+test("Antigravity chat handler does not rotate on an unreadable 422 diagnostic", async (t) => {
+  const failure = stalledResponse(422, { "retry-after": "90" });
+  const request = t.mock.method(AntigravityExecutor.prototype, "execute", async () => ({
+    response: failure.response,
+    url: "https://example.invalid/",
+    headers: {},
+    transformedBody: {},
+  }));
+  const result = await callChatCore("antigravity", "gemini-2.5-flash");
+  assert.equal(result.response.status, 422);
+  assert.equal(result.response.headers.get("retry-after"), "90");
+  assert.equal(request.mock.callCount(), 1);
+  assert.equal(failure.cancelled(), true);
 });

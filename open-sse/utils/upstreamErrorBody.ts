@@ -3,8 +3,35 @@ import { FETCH_BODY_TIMEOUT_MS } from "../config/constants.ts";
 const MAX_ERROR_BODY_READ_MS = 5_000;
 const MAX_ERROR_BODY_BYTES = 256 * 1024;
 
-/** Error diagnostics should not consume the budget reserved for a model response. */
-export async function readUpstreamErrorBody(response: Response): Promise<string | null> {
+const reads = new WeakMap<Response, Promise<string | null>>();
+
+/** Own the original body instead of teeing it; later readers share the bounded result. */
+export function readUpstreamErrorBody(response: Response): Promise<string | null> {
+  let read = reads.get(response);
+  if (!read) {
+    read = consumeUpstreamErrorBody(response).catch(() => null);
+    reads.set(response, read);
+  }
+  return read;
+}
+
+/** Recreate an inspected response when another layer expects an unread body. */
+export function restoreUpstreamErrorBody(response: Response, text: string | null): Response {
+  return new Response(text === null ? null : new TextEncoder().encode(text), {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
+/** Cancel only a body owned by the caller that is now abandoning this attempt. */
+export function discardUpstreamBody(response: Response): void {
+  if (!response.bodyUsed && response.body && !response.body.locked) {
+    void response.body.cancel().catch(() => {});
+  }
+}
+
+async function consumeUpstreamErrorBody(response: Response): Promise<string | null> {
   if (!response.body) return null;
   const reader = response.body.getReader();
   const timeoutMs =

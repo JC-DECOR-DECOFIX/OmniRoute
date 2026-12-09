@@ -50,6 +50,10 @@ jobs:
           tests/unit/stream-recovery.test.ts
           tests/unit/stream-readiness.test.ts
           tests/unit/upstream-error-body-timeout.test.ts
+          tests/unit/antigravity-429-switch-auth.test.ts
+          tests/unit/antigravity-byop-account-rotation.test.ts
+          tests/unit/executor-antigravity.test.ts
+          tests/unit/anthropic-thinking-signature-recovery.test.ts
           tests/unit/database-settings-maintenance.test.ts
           tests/unit/silent-sse-close-7699.test.ts
           tests/unit/reject-management-password-as-apikey.test.ts

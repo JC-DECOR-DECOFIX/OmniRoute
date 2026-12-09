@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DEFAULT_DATABASE_SETTINGS } from "../../src/types/databaseSettings.ts";
 
 const TEST_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "omniroute-db-settings-"));
 process.env.DATA_DIR = TEST_DATA_DIR;
@@ -336,10 +335,10 @@ test("usage aggregation upserts replace recomputed totals instead of adding them
 });
 
 test("90-day usage metadata retention does not extend call log retention", async () => {
-  assert.equal(DEFAULT_DATABASE_SETTINGS.retention.usageHistory, 90);
   const db = core.getDbInstance();
   const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
   const { retention } = databaseSettings.getUserDatabaseSettings();
+  assert.equal(retention.usageHistory, 365, "a freshly initialized DB already exceeds 90 days");
   databaseSettings.updateDatabaseSettings({ retention: { ...retention, usageHistory: 90 } });
   assert.equal(databaseSettings.getUserDatabaseSettings().retention.callLogs, retention.callLogs);
   const insert = db.prepare(

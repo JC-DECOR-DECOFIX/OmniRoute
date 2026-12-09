@@ -407,6 +407,18 @@ This uses SQLite's online backup API — safe to run while OmniRoute is running.
 
 ## Performance Tuning
 
+### Consumption metadata retention
+
+Usage History has a separate retention setting from call logs and request
+artifacts. New SQLite databases seed Usage History at 365 days via migration
+046, exceeding a 90-day metadata requirement. Existing databases use their
+persisted setting; verify it before assuming any coverage. Where a shorter
+value is configured and a 90-day history is required, increase only Usage
+History in database settings. This does not recover rows already purged or
+extend the retention of request and response bodies. After cleanup, the daily
+rollup retains request counts and input/output totals by provider and model,
+not per-request fields such as cache read/write or latency.
+
 ### WAL Mode
 
 WAL is enabled by default. For high-write workloads, consider:

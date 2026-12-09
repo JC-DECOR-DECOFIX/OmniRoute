@@ -118,8 +118,7 @@ export const DEFAULT_DATABASE_SETTINGS: Omit<DatabaseSettings, "location" | "sta
     configAudit: 30,
     a2aEvents: 30,
     callLogs: 30,
-    // Request-level consumption metadata only; existing SQLite settings win.
-    usageHistory: 90,
+    usageHistory: 30,
     memoryEntries: 30,
     domainCostHistory: 30,
     compressionCacheStats: 30,
