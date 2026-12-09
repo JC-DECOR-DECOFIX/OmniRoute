@@ -4,6 +4,7 @@ import { getDefaultErrorMessage, getErrorInfo } from "../config/errorConfig.ts";
 import { normalizePayloadForLog } from "@/lib/logPayloads";
 import type { ModelCooldownErrorPayload } from "@/types";
 import { buildPassthroughErrorResponse } from "./upstreamErrorPassthrough.ts";
+import { readUpstreamErrorBody } from "./upstreamErrorBody.ts";
 
 /**
  * Sanitize an error message to prevent stack trace exposure in API responses.
@@ -437,7 +438,8 @@ export async function parseUpstreamError(response: Response, provider: string | 
   let errorType: unknown = undefined;
 
   try {
-    const text = await response.text();
+    const text = await readUpstreamErrorBody(response);
+    if (text === null) throw new Error("Upstream error body unavailable");
     responseBody = normalizePayloadForLog(text);
 
     // Try parse as JSON
@@ -479,7 +481,7 @@ export async function parseUpstreamError(response: Response, provider: string | 
   }
 
   // Parse Antigravity-specific retry time from error message
-  if (provider === "antigravity" && response.status === 429) {
+  if (provider === "antigravity" && response.status === 429 && !retryAfterMs) {
     retryAfterMs = parseAntigravityRetryTime(messageStr);
   }
 
@@ -577,6 +579,7 @@ export function createErrorResult(
   // Add retryAfterMs if available (for Antigravity quota errors)
   if (retryAfterMs) {
     result.retryAfterMs = retryAfterMs;
+    result.response.headers.set("Retry-After", String(Math.ceil(retryAfterMs / 1000)));
   }
 
   // Opt-in relay of the verbatim upstream error body (Claude Code auto-recover

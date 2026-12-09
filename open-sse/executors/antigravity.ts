@@ -7,6 +7,7 @@ import {
   type ProviderCredentials,
 } from "./base.ts";
 import { PROVIDERS, OAUTH_ENDPOINTS, HTTP_STATUS, FETCH_TIMEOUT_MS } from "../config/constants.ts";
+import { discardUpstreamBody, readUpstreamErrorBody } from "../utils/upstreamErrorBody.ts";
 import { scrubProxyAndFingerprintHeaders } from "../services/antigravityHeaderScrub.ts";
 import {
   getAntigravityContentHeaders,
@@ -361,7 +362,9 @@ const COMPETITIVE_AGENT_PROMPT_PATTERNS: RegExp[] = [
  */
 export function stripCompetitiveAgentPrompts(systemInstruction: unknown): unknown {
   const record = asRecord(systemInstruction);
-  const parts = Array.isArray(record?.parts) ? (record.parts as Array<Record<string, unknown>>) : [];
+  const parts = Array.isArray(record?.parts)
+    ? (record.parts as Array<Record<string, unknown>>)
+    : [];
   if (parts.length === 0) return systemInstruction;
 
   let changed = false;
@@ -369,7 +372,10 @@ export function stripCompetitiveAgentPrompts(systemInstruction: unknown): unknow
     if (typeof part.text !== "string" || part.text.length === 0) return part;
     let text = part.text;
     for (const pattern of COMPETITIVE_AGENT_PROMPT_PATTERNS) {
-      const stripped = text.replace(pattern, "").replace(/\n{3,}/g, "\n\n").trimStart();
+      const stripped = text
+        .replace(pattern, "")
+        .replace(/\n{3,}/g, "\n\n")
+        .trimStart();
       if (stripped !== text) {
         changed = true;
         text = stripped;
@@ -1363,10 +1369,15 @@ export class AntigravityExecutor extends BaseExecutor {
       });
 
       if (rateLimitOutcome.action === "return") {
+        discardUpstreamBody(response);
         return { action: "return", result: rateLimitOutcome.result };
       }
-      if (rateLimitOutcome.action === "retrySameUrl") return { action: "retry", sameUrl: true };
+      if (rateLimitOutcome.action === "retrySameUrl") {
+        discardUpstreamBody(response);
+        return { action: "retry", sameUrl: true };
+      }
       if (rateLimitOutcome.action === "retryNextUrl") {
+        discardUpstreamBody(response);
         return { action: "retry", sameUrl: false, lastStatus: rateLimitOutcome.lastStatus };
       }
       // Only "fallthrough" remains: last url, no more retries — proceed below with
@@ -1375,6 +1386,7 @@ export class AntigravityExecutor extends BaseExecutor {
     }
 
     if (this.shouldRetry(response.status, urlIndex)) {
+      discardUpstreamBody(response);
       log.debug("RETRY", `${response.status} on ${url}, trying fallback ${urlIndex + 1}`);
       return { action: "retry", sameUrl: false, lastStatus: response.status };
     }
@@ -1557,7 +1569,8 @@ export class AntigravityExecutor extends BaseExecutor {
     } = ctx;
 
     try {
-      const errorBody = await response.clone().text();
+      const errorBody = await readUpstreamErrorBody(response);
+      if (errorBody === null) return { kind: "resolved", retryMs: null, switchAuth: false };
       const errorJson = JSON.parse(errorBody);
       const errorMessage = buildAntigravity429ErrorMessage(errorJson);
 
@@ -1631,7 +1644,8 @@ export class AntigravityExecutor extends BaseExecutor {
     if (response.status === HTTP_STATUS.RATE_LIMITED) return true;
     if (!ANTIGRAVITY_TRANSIENT_STATUSES.has(response.status)) return false;
     try {
-      const errBody = await response.clone().text();
+      const errBody = await readUpstreamErrorBody(response);
+      if (errBody === null) return false;
       let errJson: unknown = null;
       try {
         errJson = errBody ? JSON.parse(errBody) : null;

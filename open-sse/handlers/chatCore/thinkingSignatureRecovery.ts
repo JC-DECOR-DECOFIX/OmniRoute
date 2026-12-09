@@ -73,7 +73,7 @@ export async function recoverAnthropicThinkingSignature(args: {
         return { status: firstFailure.status, message: firstFailure.message };
       }
       if (result.response.ok) return null;
-      const details = await args.parseError(result.response.clone());
+      const details = await args.parseError(result.response);
       return { status: details.statusCode, message: details.message };
     },
   });

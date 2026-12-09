@@ -1,5 +1,10 @@
 import { HTTP_STATUS, FETCH_TIMEOUT_MS } from "../config/constants.ts";
 import { errorResponse } from "../utils/error.ts";
+import {
+  discardUpstreamBody,
+  readUpstreamErrorBody,
+  restoreUpstreamErrorBody,
+} from "../utils/upstreamErrorBody.ts";
 import { markOpusRecoveryRejected } from "../utils/claudeUpstreamAccountFailure.ts";
 import { getRegistryEntry } from "../config/providerRegistry.ts";
 import {
@@ -1490,6 +1495,17 @@ export class BaseExecutor {
           return { response, url, headers: finalHeaders, transformedBody: serializedBody };
         }
         let response = await fetchWithStartTimeout(url, fetchOptions);
+        let inspectedResponse: Response | undefined;
+        let inspectedText: string | null = null;
+        const inspectErrorBody = async (candidate: Response) => {
+          // Multiple repair heuristics inspect the same 400/422. A single bounded
+          // read avoids tee buffering and restarting the deadline for each heuristic.
+          if (candidate !== inspectedResponse) {
+            inspectedResponse = candidate;
+            inspectedText = await readUpstreamErrorBody(candidate);
+          }
+          return inspectedText ?? "";
+        };
 
         if (openrouterFreeWindowAccountKey) {
           correctFromRateLimitHeaders(openrouterFreeWindowAccountKey, response.headers);
@@ -1504,10 +1520,7 @@ export class BaseExecutor {
           typeof transformedBody === "object" &&
           (transformedBody as Record<string, unknown>).context_management !== undefined
         ) {
-          const errText = await response
-            .clone()
-            .text()
-            .catch(() => "");
+          const errText = await inspectErrorBody(response);
           if (/context[_-]management|context editing/i.test(errText)) {
             contextEditingDisabled = true;
             delete (transformedBody as Record<string, unknown>).context_management;
@@ -1537,10 +1550,7 @@ export class BaseExecutor {
           transformedBody &&
           typeof transformedBody === "object"
         ) {
-          const errText = await response
-            .clone()
-            .text()
-            .catch(() => "");
+          const errText = await inspectErrorBody(response);
           const upstreamMax = parseThinkingBudgetMax(errText);
           if (upstreamMax !== null) {
             const currentBudget = readNestedThinkingBudget(transformedBody);
@@ -1578,10 +1588,7 @@ export class BaseExecutor {
           transformedBody &&
           typeof transformedBody === "object"
         ) {
-          const errText = await response
-            .clone()
-            .text()
-            .catch(() => "");
+          const errText = await inspectErrorBody(response);
           const acceptedValues = parseReasoningEffortEnum(errText);
           if (acceptedValues) {
             reasoningEffortClamped = true;
@@ -1621,10 +1628,7 @@ export class BaseExecutor {
           transformedBody &&
           typeof transformedBody === "object"
         ) {
-          const errText = await response
-            .clone()
-            .text()
-            .catch(() => "");
+          const errText = await inspectErrorBody(response);
           const offending = findOffendingField(errText);
           if (
             offending &&
@@ -1687,10 +1691,7 @@ export class BaseExecutor {
           response.status === HTTP_STATUS.BAD_REQUEST &&
           (retryAttemptsByUrl[urlIndex] ?? 0) < BaseExecutor.WAF_RETRY_CONFIG.maxAttempts
         ) {
-          const wafErrText = await response
-            .clone()
-            .text()
-            .catch(() => "");
+          const wafErrText = await inspectErrorBody(response);
           if (/content[_-]blocked/i.test(wafErrText)) {
             retryAttemptsByUrl[urlIndex] = (retryAttemptsByUrl[urlIndex] ?? 0) + 1;
             const wafAttempt = retryAttemptsByUrl[urlIndex];
@@ -1713,6 +1714,7 @@ export class BaseExecutor {
           response.status === HTTP_STATUS.RATE_LIMITED &&
           (retryAttemptsByUrl[urlIndex] ?? 0) < BaseExecutor.RETRY_CONFIG.maxAttempts
         ) {
+          discardUpstreamBody(response);
           retryAttemptsByUrl[urlIndex] = (retryAttemptsByUrl[urlIndex] ?? 0) + 1;
           const attempt = retryAttemptsByUrl[urlIndex];
           log?.debug?.(
@@ -1730,11 +1732,17 @@ export class BaseExecutor {
         }
 
         if (!skipUpstreamRetry && this.shouldRetry(response.status, urlIndex)) {
+          discardUpstreamBody(response);
           log?.debug?.("RETRY", `${response.status} on ${url}, trying fallback ${urlIndex + 1}`);
           lastStatus = response.status;
           continue;
         }
 
+        if (response === inspectedResponse) {
+          // Preserve the original HTTP status, headers and available diagnostics
+          // for downstream classification; never turn a 4xx into a local 5xx.
+          response = restoreUpstreamErrorBody(response, inspectedText);
+        }
         return { response, url, headers: finalHeaders, transformedBody: serializedBody };
       } catch (error) {
         // Distinguish timeout errors from other abort errors

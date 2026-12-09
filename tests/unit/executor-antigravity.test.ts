@@ -859,8 +859,9 @@ test("AntigravityExecutor.execute bounds a persistent short-retry 429 instead of
     });
   };
   globalThis.setTimeout = ((callback) => {
-    (callback as () => void)();
-    return 0;
+    // Shorten real timers without firing the diagnostic deadline synchronously
+    // before a fully buffered mock response can be read.
+    return originalSetTimeout(callback, 0);
   }) as typeof setTimeout;
 
   try {

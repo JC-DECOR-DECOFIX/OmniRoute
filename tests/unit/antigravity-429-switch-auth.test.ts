@@ -102,17 +102,17 @@ test("THE FIX: 429 rate_limited with no hint -> no sleep, falls through to fallb
   const ctx = makeCtx(response);
 
   const originalSetTimeout = globalThis.setTimeout;
-  let setTimeoutCalled = false;
+  const waits: number[] = [];
   // @ts-expect-error -- mock replacement for spy
-  globalThis.setTimeout = (...args: unknown[]) => {
-    setTimeoutCalled = true;
-    return originalSetTimeout(...(args as [() => void, number]));
+  globalThis.setTimeout = (fn: () => void, ms?: number) => {
+    waits.push(ms ?? 0);
+    return originalSetTimeout(fn, ms);
   };
 
   try {
     const result = await executor.handleAntigravityRateLimit(ctx);
 
-    assert.equal(setTimeoutCalled, false, "must not sleep when switchAuth=true");
+    assert.equal(waits.length, 1, "only the diagnostic deadline, no retry sleep");
     assert.equal(result.action, "retryNextUrl", "must fall through to next URL");
   } finally {
     globalThis.setTimeout = originalSetTimeout;

@@ -20,6 +20,7 @@ import {
   removeHeaderCaseInsensitive,
 } from "../../services/antigravityClientProfile.ts";
 import * as prl from "../../utils/providerRequestLogging.ts";
+import { discardUpstreamBody, readUpstreamErrorBody } from "../../utils/upstreamErrorBody.ts";
 import {
   createCreditsExtractionTransform as createCreditsExtractionTransformImpl,
   buildSsePassthroughResult,
@@ -364,6 +365,7 @@ export async function sendAntigravityRequest(
   });
 
   if (response.status === HTTP_STATUS.FORBIDDEN && finalHeaders["x-goog-user-project"]) {
+    discardUpstreamBody(response);
     const retryHeaders = { ...finalHeaders };
     removeHeaderCaseInsensitive(retryHeaders, "x-goog-user-project");
     log.debug("RETRY", "403 with x-goog-user-project, retrying once without it");
@@ -453,7 +455,8 @@ export async function tryCreditsRetry(
       };
     }
 
-    // Credit retry also 429'd
+    // Credit retry also 429'd; its response is not passed to the caller.
+    discardUpstreamBody(creditsResp);
     handleCreditsFailure(credentials?.accessToken || "");
     log.warn("AG_CREDITS", "Credits retry also 429'd");
 
@@ -492,18 +495,22 @@ export async function tryEmbedLongRetryAfter(
     return null;
   }
   try {
-    const respBody = await response.clone().text();
-    let obj;
-    try {
-      obj = JSON.parse(respBody);
-    } catch {
-      obj = {};
+    const respBody = await readUpstreamErrorBody(response);
+    let parsed: unknown = null;
+    if (respBody) {
+      try {
+        parsed = JSON.parse(respBody);
+      } catch {
+        // The retry hint is useful even if diagnostics are not structured JSON.
+      }
     }
-    obj.retryAfterMs = retryMs;
-    const modifiedBody = JSON.stringify(obj);
+    const obj = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    const modifiedBody = JSON.stringify({ ...obj, retryAfterMs: retryMs });
+    const headers = antigravityErrorHeaders(response);
+    if (!headers.has("retry-after")) headers.set("retry-after", String(Math.ceil(retryMs / 1000)));
     const modifiedResponse = new Response(modifiedBody, {
       status: response.status,
-      headers: response.headers,
+      headers,
     });
     return {
       response: modifiedResponse,
@@ -524,20 +531,28 @@ async function buildUpstreamErrorResult(
   finalHeaders: Record<string, string>,
   transformedBody: Record<string, unknown>
 ): Promise<SsePassthroughResult> {
-  const rawBody = await response
-    .clone()
-    .text()
-    .catch(() => "");
+  const rawBody = (await readUpstreamErrorBody(response)) ?? "";
   const errorBody = buildAntigravityUpstreamError(response.status, response.statusText, rawBody);
   return {
     response: new Response(JSON.stringify(errorBody), {
       status: response.status,
-      headers: { "Content-Type": "application/json" },
+      headers: antigravityErrorHeaders(response),
     }),
     url,
     headers: finalHeaders,
     transformedBody,
   };
+}
+
+function antigravityErrorHeaders(response: Response): Headers {
+  // Only carry protocol metadata needed for rate-limit decisions, never relay
+  // raw upstream headers on a synthesized, sanitized error response.
+  const headers = new Headers({ "content-type": "application/json" });
+  for (const name of ["retry-after", "x-ratelimit-reset", "x-ratelimit-reset-requests"]) {
+    const value = response.headers.get(name);
+    if (value !== null) headers.set(name, value);
+  }
+  return headers;
 }
 
 /**

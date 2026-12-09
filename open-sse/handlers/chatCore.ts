@@ -229,6 +229,11 @@ import {
   sanitizeErrorMessage,
 } from "../utils/error.ts";
 import {
+  discardUpstreamBody,
+  readUpstreamErrorBody,
+  restoreUpstreamErrorBody,
+} from "../utils/upstreamErrorBody.ts";
+import {
   reportMalformed200,
   detectMalformedNonStream,
   describeMalformedNonStream,
@@ -3164,13 +3169,11 @@ export async function handleChatCore({
               }
 
               if (isModelScope() && res.response.status === 429 && attempts < maxAttempts - 1) {
-                const bodyPeek = await res.response
-                  .clone()
-                  .text()
-                  .catch(() => "");
+                const bodyPeek = await readUpstreamErrorBody(res.response);
+                res.response = restoreUpstreamErrorBody(res.response, bodyPeek);
                 const normalizedHeaders = normalizeHeaders(res.response.headers);
-                const decision = classifyModelScope429(bodyPeek, normalizedHeaders);
-                if (decision.retryable) {
+                const decision = classifyModelScope429(bodyPeek ?? "", normalizedHeaders);
+                if (bodyPeek !== null && decision.retryable) {
                   const delay = getModelScopeRetryDelayMs(normalizedHeaders, attempts);
                   log?.warn?.(
                     "MODELSCOPE_RETRY",
@@ -3293,11 +3296,9 @@ export async function handleChatCore({
               // fall through: the error-state block excludes the connection
               // and the actionable 422 is surfaced.
               if (provider === "antigravity" && res.response.status === 422) {
-                const byopBody = await res.response
-                  .clone()
-                  .text()
-                  .catch(() => "");
-                if (byopBody.includes("gcp_project_required")) {
+                const byopBody = await readUpstreamErrorBody(res.response);
+                res.response = restoreUpstreamErrorBody(res.response, byopBody);
+                if (byopBody?.includes("gcp_project_required")) {
                   const byopFailedId =
                     executionConnectionId || credentials?.connectionId || connectionId;
                   if (byopFailedId) {
@@ -3426,7 +3427,7 @@ export async function handleChatCore({
                       if (retryOk && retryRes.response.body) {
                         return retryRes.response.body as ReadableStream<Uint8Array>;
                       }
-                      await retryRes.response.body?.cancel().catch(() => {});
+                      discardUpstreamBody(retryRes.response);
                       return null;
                     } catch {
                       return null;

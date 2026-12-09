@@ -334,6 +334,28 @@ test("usage aggregation upserts replace recomputed totals instead of adding them
   assert.equal(hourly.total_cost, 0.75);
 });
 
+test("90-day usage metadata retention does not extend call log retention", async () => {
+  const db = core.getDbInstance();
+  const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+  const { retention } = databaseSettings.getUserDatabaseSettings();
+  assert.equal(retention.usageHistory, 365, "a freshly initialized DB already exceeds 90 days");
+  databaseSettings.updateDatabaseSettings({ retention: { ...retention, usageHistory: 90 } });
+  assert.equal(databaseSettings.getUserDatabaseSettings().retention.callLogs, retention.callLogs);
+  const insert = db.prepare(
+    `INSERT INTO usage_history (provider, model, timestamp, tokens_cache_read, tokens_cache_creation)
+     VALUES ('claude', 'claude-sonnet-5-5', ?, ?, ?)`
+  );
+  insert.run(daysAgo(95), 99, 88);
+  insert.run(daysAgo(60), 7, 3);
+
+  const result = await cleanup.cleanupUsageHistory();
+  assert.equal(result.deleted, 1);
+  assert.deepEqual(
+    db.prepare("SELECT tokens_cache_read, tokens_cache_creation FROM usage_history").all(),
+    [{ tokens_cache_read: 7, tokens_cache_creation: 3 }]
+  );
+});
+
 test("cleanupUsageHistory rolls up and deletes old rows using the same day boundary", async () => {
   const db = core.getDbInstance();
   const oldTimestamp = "2024-01-01T12:00:00.000Z";
