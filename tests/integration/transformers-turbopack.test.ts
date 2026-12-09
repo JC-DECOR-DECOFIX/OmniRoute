@@ -38,6 +38,8 @@ test("Turbopack preserves optional local embeddings in the compiled route", (t) 
 
   const dir = mkdtempSync(join(tmpdir(), "omniroute-turbopack-optional-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fixtureState = join(dir, "state");
+  mkdirSync(fixtureState);
   const write = (path: string, content: string) => writeFileSync(join(dir, path), content);
   // Copy only Next's build closure. A link to the repo would expose the actual optional package.
   const buildPackages = [
@@ -95,6 +97,15 @@ test("Turbopack preserves optional local embeddings in the compiled route", (t) 
       env: {
         PATH: process.env.PATH,
         SystemRoot: process.env.SystemRoot,
+        // Next's conf module calls os.homedir() at import time. Preserve discovery,
+        // but force Next's CI config and XDG writes into the disposable fixture.
+        HOME: process.env.HOME,
+        USERPROFILE: process.env.USERPROFILE,
+        CI: "true",
+        XDG_CACHE_HOME: fixtureState,
+        XDG_CONFIG_HOME: fixtureState,
+        XDG_DATA_HOME: fixtureState,
+        XDG_STATE_HOME: fixtureState,
         TMPDIR: dir,
         FIXTURE_DIST: distDir,
         NEXT_TELEMETRY_DISABLED: "1",
