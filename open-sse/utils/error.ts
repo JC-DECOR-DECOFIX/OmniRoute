@@ -4,6 +4,7 @@ import { getDefaultErrorMessage, getErrorInfo } from "../config/errorConfig.ts";
 import { normalizePayloadForLog } from "@/lib/logPayloads";
 import type { ModelCooldownErrorPayload } from "@/types";
 import { buildPassthroughErrorResponse } from "./upstreamErrorPassthrough.ts";
+import { readUpstreamErrorBody } from "./upstreamErrorBody.ts";
 
 /**
  * Sanitize an error message to prevent stack trace exposure in API responses.
@@ -437,7 +438,8 @@ export async function parseUpstreamError(response: Response, provider: string | 
   let errorType: unknown = undefined;
 
   try {
-    const text = await response.text();
+    const text = await readUpstreamErrorBody(response);
+    if (text === null) throw new Error("Upstream error body unavailable");
     responseBody = normalizePayloadForLog(text);
 
     // Try parse as JSON

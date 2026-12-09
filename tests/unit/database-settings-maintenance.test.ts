@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DEFAULT_DATABASE_SETTINGS } from "../../src/types/databaseSettings.ts";
 
 const TEST_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "omniroute-db-settings-"));
 process.env.DATA_DIR = TEST_DATA_DIR;
@@ -332,6 +333,28 @@ test("usage aggregation upserts replace recomputed totals instead of adding them
   assert.equal(hourly.total_input_tokens, 30);
   assert.equal(hourly.total_output_tokens, 10);
   assert.equal(hourly.total_cost, 0.75);
+});
+
+test("90-day usage metadata retention does not extend call log retention", async () => {
+  assert.equal(DEFAULT_DATABASE_SETTINGS.retention.usageHistory, 90);
+  const db = core.getDbInstance();
+  const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+  const { retention } = databaseSettings.getUserDatabaseSettings();
+  databaseSettings.updateDatabaseSettings({ retention: { ...retention, usageHistory: 90 } });
+  assert.equal(databaseSettings.getUserDatabaseSettings().retention.callLogs, retention.callLogs);
+  const insert = db.prepare(
+    `INSERT INTO usage_history (provider, model, timestamp, tokens_cache_read, tokens_cache_creation)
+     VALUES ('claude', 'claude-sonnet-5-5', ?, ?, ?)`
+  );
+  insert.run(daysAgo(95), 99, 88);
+  insert.run(daysAgo(60), 7, 3);
+
+  const result = await cleanup.cleanupUsageHistory();
+  assert.equal(result.deleted, 1);
+  assert.deepEqual(
+    db.prepare("SELECT tokens_cache_read, tokens_cache_creation FROM usage_history").all(),
+    [{ tokens_cache_read: 7, tokens_cache_creation: 3 }]
+  );
 });
 
 test("cleanupUsageHistory rolls up and deletes old rows using the same day boundary", async () => {
