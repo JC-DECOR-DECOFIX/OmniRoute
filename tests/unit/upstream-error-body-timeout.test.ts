@@ -8,8 +8,12 @@ const { BaseExecutor } = await import("../../open-sse/executors/base.ts");
 const { AntigravityExecutor } = await import("../../open-sse/executors/antigravity.ts");
 const { parseUpstreamError } = await import("../../open-sse/utils/error.ts");
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.ts");
-const { buildFinalAntigravityResult, tryEmbedLongRetryAfter } =
-  await import("../../open-sse/executors/antigravity/executeAttempt.ts");
+const {
+  buildFinalAntigravityResult,
+  sendAntigravityRequest,
+  toSafeAntigravityLog,
+  tryEmbedLongRetryAfter,
+} = await import("../../open-sse/executors/antigravity/executeAttempt.ts");
 const { resetDbInstance } = await import("../../src/lib/db/core.ts");
 test.after(() => resetDbInstance());
 
@@ -100,6 +104,38 @@ test("Antigravity final 422 cancels a stalled body and keeps Retry-After", async
   assert.equal(error.statusCode, 422);
   assert.equal(error.retryAfterMs, 90_000);
   assert.equal(failure.cancelled(), true);
+});
+
+test("Antigravity project-header retry cancels the abandoned 403 without waiting", async (t) => {
+  const rejected = stalledResponse(403);
+  const accepted = new Response("retry result");
+  const projectHeaders: Array<string | null> = [];
+  const request = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    projectHeaders.push(new Headers(init?.headers).get("x-goog-user-project"));
+    return projectHeaders.length === 1 ? rejected.response : accepted;
+  });
+
+  const result = await withWatchdog(
+    sendAntigravityRequest(
+      "antigravity",
+      "https://example.invalid/v1",
+      "gemini-2.5-flash",
+      {},
+      { project: "synthetic-project" },
+      {},
+      false,
+      null,
+      toSafeAntigravityLog(null),
+      0
+    )
+  );
+
+  assert.equal(request.mock.callCount(), 2);
+  assert.deepEqual(projectHeaders, ["synthetic-project", null]);
+  assert.equal(result.finalHeaders["x-goog-user-project"], undefined);
+  assert.equal(result.response, accepted);
+  assert.equal(await result.response.text(), "retry result");
+  assert.equal(rejected.cancelled(), true, "the first response has no remaining consumer");
 });
 
 test("Antigravity long 429 waits remain advertised even if the body has no EOF", async () => {

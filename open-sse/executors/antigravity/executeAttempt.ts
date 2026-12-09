@@ -365,6 +365,7 @@ export async function sendAntigravityRequest(
   });
 
   if (response.status === HTTP_STATUS.FORBIDDEN && finalHeaders["x-goog-user-project"]) {
+    discardUpstreamBody(response);
     const retryHeaders = { ...finalHeaders };
     removeHeaderCaseInsensitive(retryHeaders, "x-goog-user-project");
     log.debug("RETRY", "403 with x-goog-user-project, retrying once without it");
