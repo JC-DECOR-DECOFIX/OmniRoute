@@ -1672,6 +1672,19 @@ export async function getProviderCredentials(
       );
     }
 
+    // When the next account back is one that was skipped only for a short cooldown, the
+    // quota verdicts below also report that moment, so a caller can wait for it instead of
+    // an exhausted account's reset (Claude continuity short wait). retryAfter is unchanged.
+    const cooldownEligibleAt = getEarliestFutureDate(
+      connections
+        .filter(
+          (connection) =>
+            connectionFilterStatus.get(connection.id) === "rateLimited" &&
+            !isTerminalConnectionStatusForModel(connection, provider, requestedModel)
+        )
+        .map((connection) => connection.rateLimitedUntil || null)
+    );
+
     if (policyEligibleConnections.length === 0 && availableConnections.length > 0) {
       const transportUnavailable = connections.filter(
         (connection) =>
@@ -1714,6 +1727,7 @@ export async function getProviderCredentials(
         lastError: `All ${provider} accounts reached configured quota threshold`,
         lastErrorCode: 429,
         poolRateLimit: describeEligiblePool(blockedByPolicy.map((e) => [e.id, e.resetAt])),
+        ...(cooldownEligibleAt ? { cooldownEligibleAt } : {}),
       };
     }
 
@@ -1765,6 +1779,7 @@ export async function getProviderCredentials(
             getQuotaCache(c.id)?.nextResetAt || null,
           ]),
         ]),
+        ...(cooldownEligibleAt ? { cooldownEligibleAt } : {}),
       };
     }
 

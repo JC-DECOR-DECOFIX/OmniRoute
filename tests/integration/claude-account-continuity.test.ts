@@ -608,6 +608,62 @@ test("a short local cooldown on every account waits for the earliest account ins
   assert.ok(Date.now() - started >= 900, "the request waited for the cooldown to end");
 });
 
+// Production shape (2026-12-14 canary): one account is out until its weekly reset while
+// the others only cool down for a few seconds. The pool comes back with the first cooled
+// account, not with the exhausted account's reset a day later.
+test("an exhausted account does not stop the short wait for the cooled accounts", async () => {
+  const { key, connections } = await pool();
+  const quotaCache = await import("../../src/domain/quotaCache.ts");
+  quotaCache.setQuotaCache(connections[2].id, "claude", {
+    "weekly (7d)": {
+      remainingPercentage: 0,
+      resetAt: new Date(Date.now() + 30 * 3600_000).toISOString(),
+    },
+  });
+  try {
+    await coolEveryAccount(connections.slice(0, 2), 1200);
+    const attempts: string[] = [];
+    globalThis.fetch = async (_url, init) => {
+      attempts.push(h.toPlainHeaders(init?.headers)["x-api-key"]);
+      return h.buildClaudeResponse("answered after the short wait", model);
+    };
+    const started = Date.now();
+    const response = await call(key.key);
+    const text = await response.text();
+    assert.equal(response.status, 200, text);
+    assert.equal(attempts.length, 1);
+    assert.notEqual(attempts[0], "synthetic-3", "the exhausted account is not used");
+    assert.ok(Date.now() - started >= 900, "the request waited for the cooldown to end");
+  } finally {
+    quotaCache.__clearForTests();
+  }
+});
+
+test("an exhausted pool without a cooled account still answers at once", async () => {
+  const { key, connections } = await pool();
+  const quotaCache = await import("../../src/domain/quotaCache.ts");
+  const resetAt = new Date(Date.now() + 30 * 3600_000).toISOString();
+  for (const connection of connections)
+    quotaCache.setQuotaCache(connection.id, "claude", {
+      "weekly (7d)": { remainingPercentage: 0, resetAt },
+    });
+  try {
+    let attempts = 0;
+    globalThis.fetch = async () => {
+      attempts++;
+      throw new Error("exhausted accounts must not dispatch");
+    };
+    const started = Date.now();
+    const response = await call(key.key);
+    await response.text();
+    assert.equal(response.status, 429);
+    assert.equal(attempts, 0);
+    assert.ok(Date.now() - started < 900, "a weekly reset is never waited out");
+  } finally {
+    quotaCache.__clearForTests();
+  }
+});
+
 test("a cooldown longer than the short-wait limit still answers at once", async () => {
   const { key, connections } = await pool();
   const until = await coolEveryAccount(connections, 25_000);
