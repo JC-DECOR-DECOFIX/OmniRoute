@@ -648,6 +648,27 @@ test("OMNIROUTE_CLAUDE_CONTINUITY_SHORT_WAIT_MS=0 keeps the immediate answer", a
   }
 });
 
+test("after its accounts failed a request is not restarted by the short wait", async () => {
+  const { key } = await pool();
+  const attempts: string[] = [];
+  globalThis.fetch = async (_url, init) => {
+    attempts.push(h.toPlainHeaders(init?.headers)["x-api-key"]);
+    return new Response(
+      JSON.stringify({ error: { type: "api_error", message: "synthetic upstream 502" } }),
+      { status: 502 }
+    );
+  };
+  const response = await call(key.key);
+  await response.text();
+  assert.notEqual(response.status, 200);
+  // Every account cools down for a few seconds after its 502; the pool must answer instead
+  // of waiting and dispatching the first account again.
+  assert.ok(
+    attempts.lastIndexOf("synthetic-1") < attempts.indexOf("synthetic-2"),
+    `the pool was not restarted: ${attempts.join(",")}`
+  );
+});
+
 test("a client disconnect during the short wait dispatches nothing", async () => {
   const { key, connections } = await pool();
   await coolEveryAccount(connections, 3000);
