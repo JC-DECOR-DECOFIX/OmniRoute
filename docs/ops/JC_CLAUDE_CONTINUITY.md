@@ -90,6 +90,12 @@ including a Claude subscription limit and its one-hour lock, keep the immediate 
 (a short cooldown waits whatever its cause, a brief Claude 429 included),
 and so does a request whose accounts already failed: each account is still tried
 once per request.
+An account that is out until its usage reset (weekly quota exhausted) does not
+cancel the wait: the pool is free again when the first cooled account returns,
+so the wait targets that moment (the selector reports it as `cooldownEligibleAt`
+next to the unchanged `retryAfter`). The release canary caught this shape on
+2026-12-14, which is the production pool: one exhausted account, the others in
+short cooldowns. A pool where every account is exhausted still answers at once.
 A client disconnect during the wait answers 499 and dispatches nothing. Pins,
 combos, managed leases and live combo tests never wait.
 

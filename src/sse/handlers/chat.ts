@@ -1623,8 +1623,16 @@ async function handleSingleModelChat(
           credentials?.allRateLimited &&
           (!continuityShortWait || continuityAttemptedConnections.size === 0)
         ) {
+          // An exhausted account's reset must not hide a sibling that returns in seconds.
+          const cooldownEligibleAt = continuityShortWait
+            ? (credentials as { cooldownEligibleAt?: string }).cooldownEligibleAt
+            : undefined;
           const retryDecision = getCooldownAwareRetryDecision({
-            retryAfter: credentials.retryAfter,
+            retryAfter:
+              cooldownEligibleAt &&
+              !(Date.parse(credentials.retryAfter) <= Date.parse(cooldownEligibleAt))
+                ? cooldownEligibleAt
+                : credentials.retryAfter,
             settings: retrySettings,
             attempt: requestRetryAttempt,
             budgetLeftMs: requestRetryBudgetLeftMs,
