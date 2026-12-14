@@ -20,6 +20,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { buildUsageReport, sanitizeReason } from "./aggregate.mjs";
 import { CARD_FILE, createCardPublisher, render } from "./card.mjs";
+import { channelSender, createLoginNotifier, fileStore, notifySettings } from "./notify.mjs";
 
 export const USAGE_PATH = "/internal/omni-route/usage";
 export const KV_KEY = "omni-route/usage";
@@ -102,6 +103,8 @@ export function loadConfig(path) {
   }
   if (config.refresh !== undefined) validateRefresh(config);
   if (config.card !== undefined) validateCard(config);
+  // The login notice: off ("none") unless the config names a channel.
+  notifySettings(config, path);
   return config;
 }
 
@@ -1182,6 +1185,26 @@ async function main(configPath) {
     });
   }
 
+  // The push notice for an account without login: one per outage and one when it comes back.
+  const notice = notifySettings(config, configPath);
+  const store = fileStore(notice.stateFile);
+  const notifyLogin = createLoginNotifier({
+    channel: notice.channel,
+    send: channelSender(notice, { log }),
+    load: store.load,
+    save: store.save,
+    timeZone: card?.timeZone ?? CARD_DEFAULTS.timeZone,
+    log,
+  });
+  const notifyTick = coalesce(async () => {
+    try {
+      await notifyLogin(observer.payload());
+    } catch {
+      log("login notice failed");
+    }
+  });
+  log(`login notice channel: ${notice.channel}`);
+
   let readRequest = null;
   let ensureRestored = async () => true;
   if (refresh && flush) {
@@ -1274,6 +1297,7 @@ async function main(configPath) {
     lastPollError = pollError;
     // Not awaited: a slow artifact write never holds up the report.
     cardTick?.();
+    notifyTick();
     if (publishTick && (await ensureRestored())) await publishTick();
   };
   await tick();

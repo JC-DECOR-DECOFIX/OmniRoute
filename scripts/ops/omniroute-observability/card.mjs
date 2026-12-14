@@ -14,6 +14,10 @@ export const CARD_FILE = "index.genui.json";
 const MAX_ROWS = 30;
 // Tolerated difference between a reading's time and this machine's clock (as in the panel).
 const CLOCK_SKEW_MS = 60_000;
+const DAY_MS = 24 * 60 * 60_000;
+// The login alert's stable node id: the publisher compares it to publish a change at once.
+const LOGIN_ALERT_ID = "login-alert";
+const RELOGIN = "Refaça o login no Mac: Omni Route › Provedores › Claude › Reautenticar.";
 
 const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 const str = (v) => (typeof v === "string" && v ? v : null);
@@ -71,11 +75,19 @@ export function clock(timeZone) {
     const p = parts(d);
     return `${p.day}/${p.month}`;
   };
+  // "15h26", the form of the login alert texts.
+  const hh = (d) => {
+    const p = parts(d);
+    return `${p.hour}h${p.minute}`;
+  };
   return (now) => {
     const today = day(new Date(now));
     const sameDay = (d) => day(d) === today;
     return {
       hm,
+      hh,
+      // Within a day of `now` the hour alone ("03h00" tomorrow, "15h26" yesterday) reads right.
+      near: (d) => (Math.abs(d.getTime() - now) < DAY_MS ? hh(d) : `${dm(d)} ${hh(d)}`),
       hms,
       dm,
       sameDay,
@@ -137,12 +149,40 @@ export function quotaOf(account, now) {
   return { known: true, readAt, oldestAt, stale, windows };
 }
 
+/** The account lost its login (refresh refused, token expired), as the report says. */
+export function loginMissing(account) {
+  return !!account && isObj(account.login) && account.login.state === "missing";
+}
+
+/** When a quota window spent to 100% renews; null when none is spent. */
+export function spentUntil(quota) {
+  if (!quota.known) return null;
+  const spent = [quota.windows.fiveHour, quota.windows.weekly].filter(
+    (w) => w && w.kind === "value" && w.used >= 100
+  );
+  if (!spent.length) return null;
+  const resets = spent.map((w) => w.resetsAt);
+  return { until: resets.every(Boolean) ? new Date(Math.max(...resets.map(Number))) : null };
+}
+
 /** The account's state badge, as the panel's accountBadge, with Gen UI tones. */
 export function accountBadge(account, quota, isCurrent, fmt) {
   if (isCurrent) return { text: "Ativa", tone: "accent" };
+  if (loginMissing(account)) {
+    const since = time(account.login.since);
+    return { text: since ? `Sem login desde ${fmt.near(since)}` : "Sem login", tone: "danger" };
+  }
   if (account.state === "cooldown") {
     const until = time(account.stateUntil);
     return { text: until ? `Em espera até ${fmt.hm(until)}` : "Em espera", tone: "warning" };
+  }
+  // A window at 100% only renews at its reset, even when the reading is old.
+  const spent = spentUntil(quota);
+  if (spent) {
+    return {
+      text: spent.until ? `Cota esgotada até ${fmt.near(spent.until)}` : "Cota esgotada",
+      tone: "warning",
+    };
   }
   if (account.state !== "active" || !quota.known) return { text: "Indisponível" };
   if (quota.stale) return { text: "Desatualizado", tone: "warning" };
@@ -262,6 +302,61 @@ function orderText(account) {
   if (o.tier === "out") return "fora";
   const pos = num(o.position);
   return pos !== null && pos >= 1 ? `${pos}ª` : null;
+}
+
+/** The report's count of accounts usable for Opus, or null in a report from before it. */
+export function opusOf(report) {
+  const o = isObj(report.pool.opus) ? report.pool.opus : null;
+  if (!o) return null;
+  const usable = num(o.usable);
+  const total = num(o.total);
+  return usable !== null && total !== null && total > 0 ? { usable, total } : null;
+}
+
+export const leftText = ({ usable, total }) =>
+  `Sobra ${usable} de ${total} ${total === 1 ? "conta" : "contas"} para o Opus`;
+
+/**
+ * The login alert of the approved mock (2026-12-14): an authorized account without login, or
+ * fewer than two accounts usable for Opus. Null when neither holds, as in a report from before
+ * the alert existed.
+ */
+function loginAlert(report, pool, rows, fmt) {
+  const opus = opusOf(report);
+  const name = (a) => str(a.email) || str(a.shortId) || "conta";
+  const missing = pool.filter(loginMissing);
+  if (missing.length) {
+    const since = missing
+      .map((a) => time(a.login.since))
+      .filter(Boolean)
+      .sort((x, y) => x - y)[0];
+    const parts = [
+      since ? `Desde ${fmt.near(since)} (login vencido).` : "Login vencido.",
+      opus ? `${leftText(opus)}.` : null,
+      RELOGIN,
+    ];
+    return {
+      type: "callout",
+      id: LOGIN_ALERT_ID,
+      tone: "danger",
+      title: `${missing.length === 1 ? "Conta sem login" : "Contas sem login"}: ${missing.map(name).join(", ")}`,
+      text: parts.filter(Boolean).join(" "),
+    };
+  }
+  if (!opus || opus.usable >= Math.min(2, opus.total)) return null;
+  // The accounts that cannot serve, each with its state badge.
+  const out = pool
+    .map((a, i) => ({ a, badge: rows[i].estado }))
+    .filter(({ a, badge }) => badge.text.startsWith("Cota esgotada") || a.state !== "active")
+    .filter(({ a }) => a.state !== "cooldown")
+    .map(({ a, badge }) => `${name(a)}: ${badge.text}`);
+  return {
+    type: "callout",
+    id: LOGIN_ALERT_ID,
+    tone: "danger",
+    title: leftText(opus),
+    text: out.length ? `${out.join("; ")}.` : "Omni Route › Provedores › Claude.",
+  };
 }
 
 function intervalText(ms) {
@@ -392,6 +487,7 @@ function draw(report, now, { timeZone = "America/Sao_Paulo", minIntervalMs = 300
       estado: accountBadge(a, quota, isCurrent, fmt),
     };
   });
+  const alert = loginAlert(r, pool, rows, fmt);
   const outside = r.accounts
     .filter((a) => a.authorized !== true)
     .map(
@@ -479,6 +575,7 @@ function draw(report, now, { timeZone = "America/Sao_Paulo", minIntervalMs = 300
     const text = limits.join("; ");
     fallback += ` ${text[0].toUpperCase()}${text.slice(1)}.`;
   }
+  if (alert) fallback += ` ${alert.title}.`;
 
   return {
     genui: 1,
@@ -488,6 +585,7 @@ function draw(report, now, { timeZone = "America/Sao_Paulo", minIntervalMs = 300
       title,
       badge: stateBadge(r, curQuota, now, fmt),
       children: [
+        ...(alert ? [alert] : []),
         { type: "keyvalue", items: usage },
         table,
         { type: "keyvalue", items: change },
@@ -508,6 +606,23 @@ const sortedKeys = (value) => {
   for (const key of Object.keys(value).sort()) out[key] = sortedKeys(value[key]);
   return out;
 };
+
+function parsed(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/** The login alert node of a card document, as a comparable string ("null" when absent). */
+export function alertKey(doc) {
+  const children = isObj(doc) && isObj(doc.root) ? doc.root.children : null;
+  const node = Array.isArray(children)
+    ? children.find((child) => isObj(child) && child.id === LOGIN_ALERT_ID)
+    : null;
+  return JSON.stringify(sortedKeys(node ?? null));
+}
 
 /**
  * Identity of a document: its JSON, compact, with every object's keys in sorted order (arrays
@@ -560,6 +675,7 @@ export function createCardPublisher({
             version: latest.version,
             canonical: canonical(latest.text ?? ""),
             publishedAt: Number.isFinite(latest.updatedAt) ? latest.updatedAt : null,
+            alert: alertKey(parsed(latest.text ?? "")),
           };
         } catch (error) {
           note(`card state not read: ${error instanceof Error ? error.message : String(error)}`);
@@ -571,7 +687,15 @@ export function createCardPublisher({
       if (text === state.canonical) return "unchanged";
       const identity = createHash("sha256").update(text).digest("hex");
       if (refused.has(identity)) return "refused";
-      if (state.publishedAt !== null && now() - state.publishedAt < minIntervalMs) return "waiting";
+      // The login alert appearing, changing or going away is published at once.
+      const alert = alertKey(doc);
+      if (
+        state.publishedAt !== null &&
+        now() - state.publishedAt < minIntervalMs &&
+        alert === state.alert
+      ) {
+        return "waiting";
+      }
       sequence += 1;
       let result;
       try {
@@ -585,7 +709,7 @@ export function createCardPublisher({
         return "failed";
       }
       if (result.status >= 200 && result.status < 300 && typeof result.version === "string") {
-        state = { version: result.version, canonical: text, publishedAt: now() };
+        state = { version: result.version, canonical: text, publishedAt: now(), alert };
         note("card published");
         lastLog = null;
         return "written";

@@ -120,6 +120,16 @@ only means the stored state does not exclude the account; whether it serves a gi
 still depends on the authorized pool, the model (a model-scoped lockout lives in memory) and
 quota policy.
 
+`accounts[].login` is `null` while the account keeps its login, and
+`{ state: "missing", since, cause }` when it lost it: `test_status` is `expired`, or the account
+is inactive and its last error is a refused refresh (`error_code`/`last_error_type`
+`unrecoverable_refresh_error` or `invalid_grant`, or a "refresh token expired/consumed/revoked"
+message). `since` is `last_error_at`; `cause` is `refresh_refused` or `expired`. The error text is
+only classified, never copied into the report. A spent quota is not a missing login.
+
+`pool.opus` is `{ usable, total }`: of the authorized accounts, those with their login, in state
+`active` or `cooldown`, and with no reported 5-hour or weekly window at 100 % that has not reset.
+
 ## Staleness
 
 Two independent signals are reported:
@@ -399,6 +409,40 @@ the report: a failed or slow write does not touch the panel's data store. The lo
 `card published`, `card conflict: HTTP <code>, reloading`, `card refused: HTTP 400 …`,
 `card publish failed: …` and `card state not read: …`.
 
+### Login alert
+
+When an authorized account loses its login, the next poll (15 s) shows it everywhere (approved
+mock, 2026-12-14):
+
+- the account's state badge reads `Sem login desde HHhMM` (danger) on the panel and the card, and
+  an account with a window at 100 % reads `Cota esgotada até HHhMM` (warning) instead of `Ociosa`;
+- the panel shows an alert above "Conta da última requisição" (`1 conta Claude sem login desde
+15h26`, the account, the cause, `Sobra N de M contas para o Opus` and the relogin path
+  `Omni Route › Provedores › Claude › “Reautenticar esta conexão”`);
+- the card shows a danger callout (`Conta sem login: <e-mail>`) first. A change of that callout
+  is written without waiting for `minIntervalMs`, so the card also changes within a minute;
+- with every login in place but fewer than two accounts usable for Opus, the alert reads
+  `Sobra N de M contas para o Opus` and lists the accounts that cannot serve.
+
+The alert goes away by itself once the login is redone.
+
+The push notice (`notify.mjs`) sends one message when an authorized account loses its login
+(`Conta Claude sem login: <e-mail>` / `Desde 15h26. Sobra 1 de 3 contas para o Opus. Refaça o
+login no Mac: …`) and one when it comes back (`Conta Claude de volta: <e-mail>`), nothing in
+between. Which accounts were announced is kept in `stateFile` (default `notify-state.json` next
+to the config, mode 0600), so a restart neither repeats nor loses a message; a state saved for
+another channel starts over. A failed send is tried again after five minutes and logged once,
+without the account or the error text.
+
+```json
+"notify": { "channel": "none" }
+```
+
+`channel` is `none` by default (the notice only goes to the log as `login notice (channel none):
+…`). `imessage` sends through Messages with `osascript`, the recipient and the text passed as
+arguments, and needs `to` (`+55…` or an e-mail). It is not enabled on this Mac: it needs the
+Automation permission for Messages, which the operator grants.
+
 ## Installation on this Mac
 
 Deploy from a merged commit of `jc/macos-v3.8.50`, never from a working tree.
@@ -407,7 +451,7 @@ Deploy from a merged commit of `jc/macos-v3.8.50`, never from a working tree.
 SHA=$(git rev-parse --short=8 HEAD)
 DEST=~/.omniroute/observability/$SHA
 mkdir -p "$DEST"
-cp scripts/ops/omniroute-observability/{aggregate,card,server}.mjs "$DEST/"
+cp scripts/ops/omniroute-observability/{aggregate,card,notify,selection,server}.mjs "$DEST/"
 ln -sfn "$DEST" ~/.omniroute/observability/current
 ```
 

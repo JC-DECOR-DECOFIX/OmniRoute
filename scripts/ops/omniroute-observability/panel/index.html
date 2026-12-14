@@ -16,6 +16,10 @@
   .b-warn { background: var(--color-background-warning, color-mix(in srgb, #ffab00 15%, transparent)); color: var(--color-text-warning, #ffab00); }
   .b-info { background: var(--color-background-info, color-mix(in srgb, #0a84ff 12%, transparent)); color: var(--color-text-info, #0a84ff); }
   .b-sol { background: color-mix(in srgb, #bf5af2 14%, transparent); color: #bf5af2; }
+  .b-danger { background: var(--color-background-danger, color-mix(in srgb, #ff453a 14%, transparent)); color: var(--color-text-danger, #ff453a); }
+  .alert { border-radius: 8px; padding: 8px 10px; background: var(--color-background-danger, color-mix(in srgb, #ff453a 10%, transparent)); color: var(--happy-text); font-size: 12px; line-height: 17px; }
+  .alert strong { display: block; color: var(--color-text-danger, #ff453a); font-weight: 600; margin-bottom: 2px; }
+  .alert p { margin: 0; overflow-wrap: anywhere; }
   .sec { padding: 8px 12px; border-top: 1px solid var(--happy-border); display: flex; flex-direction: column; gap: 6px; }
   .sec-h { font-size: 11px; font-weight: 600; color: var(--happy-faint); text-transform: uppercase; letter-spacing: .04em; display: flex; gap: 6px; align-items: center; }
   .sec-h .r { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 400; font-variant-numeric: tabular-nums; }
@@ -85,6 +89,7 @@
   </div>
 
   <div class="sec">
+    <div class="alert" id="login-alert" role="alert" hidden><strong id="login-alert-t"></strong><p id="login-alert-p"></p></div>
     <div class="sec-h">Conta da última requisição <span class="r mono" id="cur-at"></span></div>
     <dl class="kv">
       <dt>E-mail</dt><dd class="wrap" id="cur-email">Indisponível</dd>
@@ -166,6 +171,9 @@
   const hms = (d) => d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   const dm = (d) => d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
   const sameDay = (a, b) => a.toDateString() === b.toDateString();
+  // "15h26", the form of the login alert texts; within a day of now the hour alone reads right.
+  const hh = (d) => hm(d).replace(":", "h");
+  const near = (d) => (Math.abs(d.getTime() - Date.now()) < 86400000 ? hh(d) : `${dm(d)} ${hh(d)}`);
   const when = (d) => (sameDay(d, new Date()) ? hm(d) : `${dm(d)} ${hm(d)}`);
   const resetText = (d) => {
     const wd = d.toLocaleDateString("pt-BR", { weekday: "short" }).replace(".", "");
@@ -260,9 +268,24 @@
     return w.resetsAt ? `Semanal renova ${resetText(w.resetsAt)}` : "Renovação semanal não informada";
   }
 
+  /** The account lost its login (refresh refused, token expired), as the report says. */
+  const loginMissing = (a) => !!a && isObj(a.login) && a.login.state === "missing";
+  /** When a quota window spent to 100% renews; null when none is spent. */
+  function spentUntil(quota) {
+    if (!quota.known) return null;
+    const spent = [quota.windows.fiveHour, quota.windows.weekly].filter((w) => w && w.kind === "value" && w.used >= 100);
+    if (!spent.length) return null;
+    const resets = spent.map((w) => w.resetsAt);
+    return { until: resets.every(Boolean) ? new Date(Math.max(...resets.map(Number))) : null };
+  }
+
   function accountBadge(a, quota, isCurrent) {
     if (isCurrent) return ["Ativa", "info"];
+    if (loginMissing(a)) { const s = time(a.login.since); return [s ? `Sem login desde ${near(s)}` : "Sem login", "danger"]; }
     if (a.state === "cooldown") { const u = time(a.stateUntil); return [u ? `Em espera até ${hm(u)}` : "Em espera", "warn"]; }
+    // A window at 100% only renews at its reset, even when the reading is old.
+    const spent = spentUntil(quota);
+    if (spent) return [spent.until ? `Cota esgotada até ${near(spent.until)}` : "Cota esgotada", "warn"];
     if (a.state !== "active") return ["Indisponível", null];
     if (!quota.known) return ["Indisponível", null];
     if (quota.stale) return ["Desatualizado", "warn"];
@@ -411,7 +434,43 @@
     else badge(node, `Atualizado · ${hm(shownAt)}`, "ok");
   }
 
+  const leftText = (o) => `Sobra ${o.usable} de ${o.total} ${o.total === 1 ? "conta" : "contas"} para o Opus`;
+  /** The report's count of accounts usable for Opus, or null in a report from before it. */
+  function opusOf(r) {
+    const o = isObj(r.pool.opus) ? r.pool.opus : null;
+    if (!o || num(o.usable) === null || num(o.total) === null || o.total <= 0) return null;
+    return { usable: o.usable, total: o.total };
+  }
+  /**
+   * The login alert of the approved mock (2026-12-14), above "Conta da última requisição": an
+   * authorized account without login, or fewer than two accounts usable for Opus.
+   */
+  function drawLoginAlert(r, pool, badges) {
+    const box = $("login-alert");
+    const opus = opusOf(r);
+    const name = (a) => str(a.email) || str(a.shortId) || "conta";
+    const missing = pool.filter(loginMissing);
+    let title = null, text = null;
+    if (missing.length) {
+      const since = missing.map((a) => time(a.login.since)).filter(Boolean).sort((x, y) => x - y)[0];
+      const n = missing.length;
+      title = `${n} ${n === 1 ? "conta Claude" : "contas Claude"} sem login${since ? ` desde ${near(since)}` : ""}`;
+      const why = missing.map((a) => `${name(a)} · ${a.login.cause === "refresh_refused" ? "renovação recusada pela Anthropic (login vencido)" : "login vencido"}`).join("; ");
+      text = `${why}.${opus ? ` ${leftText(opus)}.` : ""} Refaça o login no Mac: Omni Route › Provedores › Claude › “Reautenticar esta conexão”.`;
+    } else if (opus && opus.usable < Math.min(2, opus.total)) {
+      title = leftText(opus);
+      const out = pool.map((a, i) => ({ a, b: badges[i] }))
+        .filter(({ a, b }) => a.state !== "cooldown" && (b.startsWith("Cota esgotada") || a.state !== "active"))
+        .map(({ a, b }) => `${name(a)}: ${b}`);
+      text = out.length ? `${out.join("; ")}.` : "Omni Route › Provedores › Claude.";
+    }
+    box.hidden = title === null;
+    $("login-alert-t").textContent = title || "";
+    $("login-alert-p").textContent = text || "";
+  }
+
   function drawUnavailable() {
+    $("login-alert").hidden = true;
     $("sel").hidden = true;
     $("foot-sel").hidden = true;
     $("cur-at").textContent = "";
@@ -513,11 +572,13 @@
     const list = $("accts");
     list.replaceChildren();
     if (!pool.length) list.append(el("span", "na", "Nenhuma conta autorizada no relatório"));
+    const badges = [];
     for (const a of pool) {
       const isCurrent = !!cur && a.connectionId === cur.connectionId;
       const quota = quotaOf(a);
       const row = el("div", isCurrent ? "a on" : "a");
       const [text, kind] = accountBadge(a, quota, isCurrent);
+      badges.push(text);
       const b = el("span"); badge(b, text, kind);
       const mini = el("div", "mini");
       if (quota.known) mini.append(miniWindow("5 h", quota.windows.fiveHour), miniWindow("Sem", quota.windows.weekly));
@@ -529,6 +590,7 @@
       if (order) row.append(el("span", order.out ? "ord out" : "ord", order.text));
       list.append(row);
     }
+    drawLoginAlert(r, pool, badges);
     const term = terminalOf(r);
     if (term) {
       list.append(el("div", "sep"));
