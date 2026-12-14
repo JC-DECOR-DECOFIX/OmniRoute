@@ -206,6 +206,7 @@ import "@omniroute/open-sse/services/quotaTrackersBatch.ts";
 import {
   disableCooldownAwareRetry,
   getCooldownAwareRetryDecision,
+  resolveClaudeContinuityShortWaitSettings,
   resolveCooldownAwareRetrySettings,
   waitForCooldownAwareRetry,
 } from "../services/cooldownAwareRetry";
@@ -1466,14 +1467,27 @@ async function handleSingleModelChat(
   const baseRetrySettings = resolveCooldownAwareRetrySettings(
     runtimeOptions.cachedSettings ?? (await getCachedSettings().catch(() => ({})))
   );
-  const retrySettings = disableCooldownAwareRetry(
-    baseRetrySettings,
-    provider === "claude-web" ||
-      claudeAccountContinuityOnly ||
-      isCombo ||
-      forceLiveComboTest ||
-      runtimeOptions.emergencyFallbackTried === true
-  );
+  // Continuity mode never waits out a long lock, only a short local cooldown of the
+  // automatic pool met before any account was tried (see
+  // resolveClaudeContinuityShortWaitSettings).
+  const continuityShortWait =
+    claudeAccountContinuityOnly &&
+    !isCombo &&
+    !comboName &&
+    !forceLiveComboTest &&
+    !hasForcedConnection &&
+    !runtimeOptions.managedLease &&
+    runtimeOptions.emergencyFallbackTried !== true;
+  const retrySettings = continuityShortWait
+    ? resolveClaudeContinuityShortWaitSettings()
+    : disableCooldownAwareRetry(
+        baseRetrySettings,
+        provider === "claude-web" ||
+          claudeAccountContinuityOnly ||
+          isCombo ||
+          forceLiveComboTest ||
+          runtimeOptions.emergencyFallbackTried === true
+      );
   const requestSignal = request?.signal ?? null;
   const allowOpusRecovery =
     claudeAccountContinuityOnly &&
@@ -1603,7 +1617,12 @@ async function handleSingleModelChat(
         "allExpired" in credentials ||
         !credentials.connectionId
       ) {
-        if (credentials?.allRateLimited) {
+        // In continuity mode only a request that has not tried any account yet waits:
+        // once accounts failed in this request, each is tried once and the pool answers.
+        if (
+          credentials?.allRateLimited &&
+          (!continuityShortWait || continuityAttemptedConnections.size === 0)
+        ) {
           const retryDecision = getCooldownAwareRetryDecision({
             retryAfter: credentials.retryAfter,
             settings: retrySettings,

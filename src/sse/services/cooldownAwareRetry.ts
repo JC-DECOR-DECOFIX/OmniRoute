@@ -67,6 +67,38 @@ export function resolveCooldownAwareRetrySettings(
   };
 }
 
+/** Longest local cooldown the Claude continuity pool waits out before answering. */
+export const CLAUDE_CONTINUITY_SHORT_WAIT_DEFAULT_MS = 10_000;
+const CLAUDE_CONTINUITY_SHORT_WAIT_MAX_MS = 30_000;
+const CLAUDE_CONTINUITY_SHORT_WAIT_RETRIES = 2;
+
+/**
+ * JC Claude continuity mode answers at once when every account is cooling down, so a
+ * real Claude 429 (a one-hour lock) never holds a request. With only one healthy account
+ * left, a transient failure (502 "terminated", a stalled stream) cools the whole pool for
+ * a few seconds and the next request got a 429 even though the account was usable again
+ * moments later. This allows waiting out such a short cooldown, at most twice per
+ * request; anything longer than the limit keeps the immediate answer.
+ * `OMNIROUTE_CLAUDE_CONTINUITY_SHORT_WAIT_MS=0` turns it off.
+ */
+export function resolveClaudeContinuityShortWaitSettings(
+  env: NodeJS.ProcessEnv = process.env
+): CooldownAwareRetrySettings {
+  const maxRetryWaitMs = normalizeInteger(
+    env.OMNIROUTE_CLAUDE_CONTINUITY_SHORT_WAIT_MS,
+    CLAUDE_CONTINUITY_SHORT_WAIT_DEFAULT_MS,
+    { min: 0, max: CLAUDE_CONTINUITY_SHORT_WAIT_MAX_MS }
+  );
+  const enabled = maxRetryWaitMs > 0;
+  return {
+    enabled,
+    maxRetries: enabled ? CLAUDE_CONTINUITY_SHORT_WAIT_RETRIES : 0,
+    maxRetryWaitSec: Math.ceil(maxRetryWaitMs / 1000),
+    maxRetryWaitMs,
+    budgetMs: maxRetryWaitMs * CLAUDE_CONTINUITY_SHORT_WAIT_RETRIES,
+  };
+}
+
 export function disableCooldownAwareRetry(
   settings: CooldownAwareRetrySettings,
   disabled: boolean
