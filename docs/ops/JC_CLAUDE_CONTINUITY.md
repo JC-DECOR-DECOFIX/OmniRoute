@@ -86,7 +86,8 @@ maximum 30 s), the request waits for it and restarts selection, at most twice
 2026-12-13 a single healthy account was left; each transient failure (502
 `terminated`, a stalled stream) cooled the whole pool for 3 to 5 seconds and the
 next request got a 429 that made the client switch models. Longer cooldowns,
-including a real Claude 429 and its one-hour lock, keep the immediate answer,
+including a Claude subscription limit and its one-hour lock, keep the immediate answer
+(a short cooldown waits whatever its cause, a brief Claude 429 included),
 and so does a request whose accounts already failed: each account is still tried
 once per request.
 A client disconnect during the wait answers 499 and dispatches nothing. Pins,
