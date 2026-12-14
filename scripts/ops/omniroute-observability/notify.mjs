@@ -14,8 +14,9 @@ const RELOGIN = "Refaça o login no Mac: Omni Route › Provedores › Claude �
 // A failed send is tried again after this pause, not on every poll.
 const RETRY_MS = 5 * 60_000;
 const STATE_FILE = "notify-state.json";
-// A phone number in international form or an e-mail address, as Messages takes them.
-const RECIPIENT = /^(?:\+\d{8,15}|[^\s@"\\]{1,64}@[A-Za-z0-9.-]{1,190})$/;
+// A phone number in international form or an e-mail address, as Messages takes them. It never
+// starts with "-", so osascript cannot read it as an option.
+const RECIPIENT = /^(?:\+\d{8,15}|[A-Za-z0-9][A-Za-z0-9._%+-]{0,63}@[A-Za-z0-9.-]{1,190})$/;
 
 const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 const str = (v) => (typeof v === "string" && v ? v : null);
@@ -135,7 +136,8 @@ export function createLoginNotifier({
     let changed = false;
     for (const id of drop) {
       delete s.down[id];
-      failedAt.delete(id);
+      failedAt.delete(`down:${id}`);
+      failedAt.delete(`up:${id}`);
       changed = true;
     }
     for (const message of messages) {

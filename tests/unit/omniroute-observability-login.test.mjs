@@ -255,6 +255,7 @@ test("card publisher: the alert appearing or going away is published without the
 
 import {
   createLoginNotifier,
+  fileStore,
   imessageArgs,
   loginNotices,
   notifySettings,
@@ -443,4 +444,96 @@ test("iMessage adapter: the recipient and the text go as arguments, never inside
   assert.doesNotMatch(args[1], /5511999990000|do shell script "rm"/);
   assert.match(args[1], /on run argv/);
   assert.deepEqual(args.slice(2), ["+5511999990000", 'Conta "x"; do shell script "rm"']);
+});
+
+// ---------- Edge cases from the review of 41dea99 -------------------------------------------
+
+import { mkdtempSync, writeFileSync as writeFile, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join as joinPath } from "node:path";
+
+const loginOf = (report, id) => report.accounts.find((a) => a.connectionId === id).login;
+
+test("a database without the error columns still reads, with an expired status as no login", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`
+    CREATE TABLE provider_connections (id TEXT PRIMARY KEY, provider TEXT, email TEXT,
+      priority INTEGER, is_active INTEGER, test_status TEXT, rate_limited_until TEXT);
+    CREATE TABLE call_logs (id TEXT PRIMARY KEY, timestamp TEXT, status INTEGER, model TEXT,
+      requested_model TEXT, provider TEXT, account TEXT, connection_id TEXT, error_type TEXT,
+      error_summary TEXT, correlation_id TEXT, request_type TEXT, api_key_id TEXT);
+    CREATE TABLE key_value (namespace TEXT, key TEXT, value TEXT, PRIMARY KEY (namespace, key));
+    CREATE TABLE quota_snapshots (id INTEGER PRIMARY KEY, provider TEXT, connection_id TEXT,
+      window_key TEXT, remaining_percentage REAL, is_exhausted INTEGER, next_reset_at TEXT,
+      window_duration_ms INTEGER, raw_data TEXT, created_at TEXT);
+  `);
+  const conn = db.prepare(
+    `INSERT INTO provider_connections VALUES (?, 'claude', ?, ?, ?, ?, NULL)`
+  );
+  conn.run(A, "a@x", 1, 0, "expired");
+  conn.run(B, "b@x", 2, 1, "active");
+  conn.run(C, "c@x", 3, 1, "active");
+  const report = build(db);
+  assert.deepEqual(loginOf(report, A), { state: "missing", since: null, cause: "expired" });
+  assert.equal(loginOf(report, B), null);
+});
+
+test("a refused refresh named only in the error text counts; an inactive account without it does not", () => {
+  const db = loginFixture({ aLoggedIn: true });
+  db.prepare(
+    `UPDATE provider_connections SET is_active = 0, test_status = 'unavailable', error_code = NULL,
+     last_error_type = NULL, last_error = 'Refresh token revoked by the provider',
+     last_error_at = '2026-12-13T18:26:58.175Z' WHERE id = ?`
+  ).run(A);
+  db.prepare(`UPDATE provider_connections SET is_active = 0 WHERE id = ?`).run(C);
+  const report = build(db);
+  assert.equal(loginOf(report, A).cause, "refresh_refused");
+  assert.equal(loginOf(report, C), null);
+});
+
+test("card: the account that served the last request still shows its lost login", () => {
+  const db = loginFixture();
+  db.prepare(`UPDATE call_logs SET connection_id = ?, account = 'giovannisanchesf@gmail.com'`).run(
+    A
+  );
+  const doc = render(payload(build(db)), NOW, CARD);
+  assert.deepEqual(badgeOf(doc, "giovannisanchesf"), {
+    text: "Sem login desde 15h26",
+    tone: "danger",
+  });
+});
+
+test("state file: missing or unreadable starts empty; a save is private", async (t) => {
+  const dir = mkdtempSync(joinPath(tmpdir(), "notify-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = joinPath(dir, "notify-state.json");
+  const sent = [];
+  const run = () =>
+    createLoginNotifier({
+      channel: "test",
+      send: async (m) => sent.push(m.title),
+      ...fileStore(path),
+      timeZone: TZ,
+      now: () => NOW,
+    })(build(loginFixture()));
+  await run();
+  assert.equal(sent.length, 1);
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  await run();
+  assert.equal(sent.length, 1);
+  writeFile(path, "{not json");
+  await run();
+  assert.equal(sent.length, 2);
+});
+
+test("notify settings: a recipient that could read as an option is refused", () => {
+  const cfg = "/Users/x/.omniroute/observability/config.json";
+  assert.throws(
+    () => notifySettings({ notify: { channel: "imessage", to: "-e@x.com" } }, cfg),
+    /to/
+  );
+  assert.equal(
+    notifySettings({ notify: { channel: "imessage", to: "giovanni@jcdecor.com.br" } }, cfg).to,
+    "giovanni@jcdecor.com.br"
+  );
 });

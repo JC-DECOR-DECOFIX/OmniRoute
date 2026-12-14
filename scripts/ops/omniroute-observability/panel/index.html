@@ -280,8 +280,9 @@
   }
 
   function accountBadge(a, quota, isCurrent) {
-    if (isCurrent) return ["Ativa", "info"];
+    // A lost login wins even over "Ativa": the last request may have been served just before it.
     if (loginMissing(a)) { const s = time(a.login.since); return [s ? `Sem login desde ${near(s)}` : "Sem login", "danger"]; }
+    if (isCurrent) return ["Ativa", "info"];
     if (a.state === "cooldown") { const u = time(a.stateUntil); return [u ? `Em espera até ${hm(u)}` : "Em espera", "warn"]; }
     // A window at 100% only renews at its reset, even when the reading is old.
     const spent = spentUntil(quota);

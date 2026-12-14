@@ -167,11 +167,12 @@ export function spentUntil(quota) {
 
 /** The account's state badge, as the panel's accountBadge, with Gen UI tones. */
 export function accountBadge(account, quota, isCurrent, fmt) {
-  if (isCurrent) return { text: "Ativa", tone: "accent" };
+  // A lost login wins even over "Ativa": the last request may have been served just before it.
   if (loginMissing(account)) {
     const since = time(account.login.since);
     return { text: since ? `Sem login desde ${fmt.near(since)}` : "Sem login", tone: "danger" };
   }
+  if (isCurrent) return { text: "Ativa", tone: "accent" };
   if (account.state === "cooldown") {
     const until = time(account.stateUntil);
     return { text: until ? `Em espera até ${fmt.hm(until)}` : "Em espera", tone: "warning" };
