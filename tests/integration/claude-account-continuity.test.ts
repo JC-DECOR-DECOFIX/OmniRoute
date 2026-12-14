@@ -7,6 +7,11 @@ import { registerClaudeModelFallbackCases } from "./_claudeModelFallbackCases.ts
 process.env.OMNIROUTE_CLAUDE_ACCOUNT_CONTINUITY_ONLY = "true";
 const h = await createChatPipelineHarness("claude-continuity");
 const { runAuthzPipeline } = await import("../../src/server/authz/pipeline.ts");
+const {
+  CLAUDE_CONTINUITY_SHORT_WAIT_DEFAULT_MS,
+  getCooldownAwareRetryDecision,
+  resolveClaudeContinuityShortWaitSettings,
+} = await import("../../src/sse/services/cooldownAwareRetry.ts");
 const model = "claude-3-5-sonnet-20241022";
 test.beforeEach(() => h.resetStorage());
 test.after(() => h.cleanup());
@@ -573,6 +578,100 @@ test("temporary pool exhaustion preserves Retry-After and recovery time", async 
   assert.match(error.continuity.recovery, /Wait for the account usage reset/);
 });
 
+async function coolEveryAccount(connections: Array<{ id: string }>, ms: number) {
+  const db = await import("../../src/lib/db/providers.ts");
+  const until = new Date(Date.now() + ms).toISOString();
+  for (const connection of connections)
+    await db.updateProviderConnection(connection.id, {
+      rateLimitedUntil: until,
+      errorCode: "502",
+      testStatus: "unavailable",
+      lastError: "terminated",
+    });
+  return until;
+}
+
+test("a short local cooldown on every account waits for the earliest account instead of a 429", async () => {
+  const { key, connections } = await pool();
+  await coolEveryAccount(connections, 1200);
+  const attempts: string[] = [];
+  globalThis.fetch = async (_url, init) => {
+    attempts.push(h.toPlainHeaders(init?.headers)["x-api-key"]);
+    return h.buildClaudeResponse("answered after the short wait", model);
+  };
+  const started = Date.now();
+  const response = await call(key.key);
+  const text = await response.text();
+  assert.equal(response.status, 200, text);
+  assert.match(text, /answered after the short wait/);
+  assert.equal(attempts.length, 1);
+  assert.ok(Date.now() - started >= 900, "the request waited for the cooldown to end");
+});
+
+test("a cooldown longer than the short-wait limit still answers at once", async () => {
+  const { key, connections } = await pool();
+  const until = await coolEveryAccount(connections, 25_000);
+  let attempts = 0;
+  globalThis.fetch = async () => {
+    attempts++;
+    throw new Error("cooling accounts must not dispatch");
+  };
+  const started = Date.now();
+  const response = await call(key.key);
+  const error = await response.json();
+  assert.equal(response.status, 502);
+  assert.equal(attempts, 0);
+  assert.ok(Date.now() - started < 5_000, "no wait beyond the short-wait limit");
+  assert.equal(error.error.code, "upstream_accounts_unavailable");
+  assert.equal(error.continuity.attempts, 0);
+  assert.ok(until > new Date().toISOString());
+});
+
+test("OMNIROUTE_CLAUDE_CONTINUITY_SHORT_WAIT_MS=0 keeps the immediate answer", async () => {
+  const { key, connections } = await pool();
+  await coolEveryAccount(connections, 1200);
+  let attempts = 0;
+  globalThis.fetch = async () => {
+    attempts++;
+    return h.buildClaudeResponse("must not be reached", model);
+  };
+  process.env.OMNIROUTE_CLAUDE_CONTINUITY_SHORT_WAIT_MS = "0";
+  try {
+    const started = Date.now();
+    const response = await call(key.key);
+    await response.text();
+    assert.notEqual(response.status, 200);
+    assert.equal(attempts, 0);
+    assert.ok(Date.now() - started < 900, "the switch turns the wait off");
+  } finally {
+    delete process.env.OMNIROUTE_CLAUDE_CONTINUITY_SHORT_WAIT_MS;
+  }
+});
+
+test("a client disconnect during the short wait dispatches nothing", async () => {
+  const { key, connections } = await pool();
+  await coolEveryAccount(connections, 3000);
+  let attempts = 0;
+  globalThis.fetch = async () => {
+    attempts++;
+    return h.buildClaudeResponse("must not be reached", model);
+  };
+  const controller = new AbortController();
+  const base = h.buildRequest({
+    url: "http://localhost/v1/messages",
+    authKey: key.key,
+    body: body(),
+  });
+  const request = new NextRequest(new Request(base, { signal: controller.signal }));
+  const auth = await runAuthzPipeline(request, { enforce: true });
+  assert.ok(!auth || auth.headers.get("x-middleware-next"));
+  setTimeout(() => controller.abort(), 300);
+  const response = await h.handleChat(request);
+  await response.text();
+  assert.equal(response.status, 499);
+  assert.equal(attempts, 0);
+});
+
 test("existing exhausted-credit state requests account billing recovery rather than OAuth", async () => {
   const { key, connections } = await pool();
   const db = await import("../../src/lib/db/providers.ts");
@@ -681,3 +780,69 @@ test("native model with all Claude accounts inactive reports recovery even while
 
 // Keep the same entry point and harness for both groups; the continuity CI names this file.
 await registerClaudeModelFallbackCases({ h, pool, sse, call });
+
+// Short-wait settings (cooldownAwareRetry.ts), exercised here because this file is in the
+// JC continuity workflow.
+const inMs = (ms: number) => new Date(Date.now() + ms).toISOString();
+
+test("short wait: defaults to a 10 s limit, two waits and a 20 s budget", () => {
+  const settings = resolveClaudeContinuityShortWaitSettings({});
+  assert.equal(CLAUDE_CONTINUITY_SHORT_WAIT_DEFAULT_MS, 10_000);
+  assert.deepEqual(settings, {
+    enabled: true,
+    maxRetries: 2,
+    maxRetryWaitSec: 10,
+    maxRetryWaitMs: 10_000,
+    budgetMs: 20_000,
+  });
+});
+
+test("short wait: 0 turns the wait off", () => {
+  const settings = resolveClaudeContinuityShortWaitSettings({
+    OMNIROUTE_CLAUDE_CONTINUITY_SHORT_WAIT_MS: "0",
+  });
+  assert.equal(settings.enabled, false);
+  assert.equal(settings.maxRetries, 0);
+  const decision = getCooldownAwareRetryDecision({
+    retryAfter: inMs(2_000),
+    settings,
+    attempt: 0,
+  });
+  assert.equal(decision.shouldRetry, false);
+});
+
+test("short wait: the limit is clamped to 30 s and garbage falls back to the default", () => {
+  assert.equal(
+    resolveClaudeContinuityShortWaitSettings({
+      OMNIROUTE_CLAUDE_CONTINUITY_SHORT_WAIT_MS: "999999",
+    }).maxRetryWaitMs,
+    30_000
+  );
+  assert.equal(
+    resolveClaudeContinuityShortWaitSettings({ OMNIROUTE_CLAUDE_CONTINUITY_SHORT_WAIT_MS: "abc" })
+      .maxRetryWaitMs,
+    10_000
+  );
+  assert.equal(
+    resolveClaudeContinuityShortWaitSettings({ OMNIROUTE_CLAUDE_CONTINUITY_SHORT_WAIT_MS: "-5" })
+      .enabled,
+    false
+  );
+});
+
+test("short wait: a short cooldown is waited out; a one-hour lock and a third wait are not", () => {
+  const settings = resolveClaudeContinuityShortWaitSettings({});
+  assert.equal(
+    getCooldownAwareRetryDecision({ retryAfter: inMs(5_000), settings, attempt: 0 }).shouldRetry,
+    true
+  );
+  assert.equal(
+    getCooldownAwareRetryDecision({ retryAfter: inMs(3_600_000), settings, attempt: 0 })
+      .shouldRetry,
+    false
+  );
+  assert.equal(
+    getCooldownAwareRetryDecision({ retryAfter: inMs(5_000), settings, attempt: 2 }).shouldRetry,
+    false
+  );
+});

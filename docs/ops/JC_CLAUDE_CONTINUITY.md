@@ -77,6 +77,18 @@ terminal states, applies cooldowns, and clears recoverable errors only after
 successful use. Cooldown-aware request restarts are disabled in this mode;
 each selected account is excluded after failure for that request.
 
+One exception, authorized by the owner on 2026-12-14: when every account of the
+automatic pool is cooling down and the earliest one is free again within
+`OMNIROUTE_CLAUDE_CONTINUITY_SHORT_WAIT_MS` (default 10 s, `0` turns it off,
+maximum 30 s), the request waits for it and restarts selection, at most twice
+(20 s in total), instead of answering `upstream_accounts_unavailable`. On
+2026-12-13 a single healthy account was left; each transient failure (502
+`terminated`, a stalled stream) cooled the whole pool for 3 to 5 seconds and the
+next request got a 429 that made the client switch models. Longer cooldowns,
+including a real Claude 429 and its one-hour lock, keep the immediate answer.
+A client disconnect during the wait answers 499 and dispatches nothing. Pins,
+combos, managed leases and live combo tests never wait.
+
 ### Model fallback when the pool is rate-limited
 
 Authorized by the owner on 2026-11-19 after every account hit Claude Fable 5.2's
