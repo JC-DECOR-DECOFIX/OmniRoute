@@ -639,6 +639,43 @@ test("an exhausted account does not stop the short wait for the cooled accounts"
   }
 });
 
+test("the short wait skips cooled accounts that come back still exhausted", async () => {
+  const connections = [];
+  for (let n = 1; n <= 4; n++)
+    connections.push(
+      await h.seedConnection("claude", {
+        name: `account-${n}`,
+        apiKey: `synthetic-${n}`,
+        priority: n,
+      })
+    );
+  const key = await h.seedApiKey({ allowedConnections: connections.map((c) => c.id) });
+  const quotaCache = await import("../../src/domain/quotaCache.ts");
+  const resetAt = new Date(Date.now() + 30 * 3600_000).toISOString();
+  for (const index of [0, 1, 3])
+    quotaCache.setQuotaCache(connections[index].id, "claude", {
+      "weekly (7d)": { remainingPercentage: 0, resetAt },
+    });
+  try {
+    // Two exhausted accounts return first; without skipping them both waits are spent on
+    // them and the usable account at 1.2 s is never reached.
+    await coolEveryAccount([connections[0]], 200);
+    await coolEveryAccount([connections[1]], 400);
+    await coolEveryAccount([connections[2]], 1200);
+    const attempts: string[] = [];
+    globalThis.fetch = async (_url, init) => {
+      attempts.push(h.toPlainHeaders(init?.headers)["x-api-key"]);
+      return h.buildClaudeResponse("answered by the usable account", model);
+    };
+    const response = await call(key.key);
+    const text = await response.text();
+    assert.equal(response.status, 200, text);
+    assert.deepEqual(attempts, ["synthetic-3"]);
+  } finally {
+    quotaCache.__clearForTests();
+  }
+});
+
 test("an exhausted pool without a cooled account still answers at once", async () => {
   const { key, connections } = await pool();
   const quotaCache = await import("../../src/domain/quotaCache.ts");
@@ -739,7 +776,10 @@ test("a client disconnect during the short wait dispatches nothing", async () =>
     authKey: key.key,
     body: body(),
   });
-  const request = new NextRequest(new Request(base, { signal: controller.signal }));
+  // A derived Request follows its parent's signal through a weak link: keep the parent
+  // reachable until the end, or garbage collection can drop the abort (flaky in the suite).
+  const withSignal = new Request(base, { signal: controller.signal });
+  const request = new NextRequest(withSignal);
   const auth = await runAuthzPipeline(request, { enforce: true });
   assert.ok(!auth || auth.headers.get("x-middleware-next"));
   setTimeout(() => controller.abort(), 300);
@@ -747,6 +787,7 @@ test("a client disconnect during the short wait dispatches nothing", async () =>
   await response.text();
   assert.equal(response.status, 499);
   assert.equal(attempts, 0);
+  assert.ok(withSignal.signal.aborted && request.signal.aborted);
 });
 
 test("existing exhausted-credit state requests account billing recovery rather than OAuth", async () => {

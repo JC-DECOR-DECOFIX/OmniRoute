@@ -1675,21 +1675,29 @@ export async function getProviderCredentials(
     // When the next account back is one that was skipped only for a short cooldown, the
     // quota verdicts below also report that moment, so a caller can wait for it instead of
     // an exhausted account's reset (Claude continuity short wait). retryAfter is unchanged.
-    const cooldownEligibleMs = parseFutureDateMs(
-      getEarliestFutureDate(
-        connections
-          .filter(
-            (connection) =>
-              connectionFilterStatus.get(connection.id) === "rateLimited" &&
-              !isTerminalConnectionStatusForModel(connection, provider, requestedModel)
-          )
-          .map((connection) => connection.rateLimitedUntil || null)
-      )
-    );
-    // Stored cooldowns may be epoch numbers; report ISO like retryAfter.
-    const cooldownEligibleAt = cooldownEligibleMs
-      ? new Date(cooldownEligibleMs).toISOString()
-      : null;
+    // An account that would come back still unusable (terminal, model locked, over its
+    // quota policy or exhausted) is not counted, so no wait is spent on it.
+    const describeCooldownEligibleAt = (): { cooldownEligibleAt?: string } => {
+      const cooldownEligibleMs = parseFutureDateMs(
+        getEarliestFutureDate(
+          connections
+            .filter(
+              (connection) =>
+                connectionFilterStatus.get(connection.id) === "rateLimited" &&
+                !isTerminalConnectionStatusForModel(connection, provider, requestedModel) &&
+                !(requestedModel && isModelLocked(provider, connection.id, requestedModel)) &&
+                (bypassQuotaPolicy ||
+                  !evaluateQuotaLimitPolicy(provider, connection, requestedModel).blocked) &&
+                !isQuotaExhaustedForRequest(connection.id, provider, requestedModel)
+            )
+            .map((connection) => connection.rateLimitedUntil || null)
+        )
+      );
+      // Stored cooldowns may be epoch numbers; report ISO like retryAfter.
+      return cooldownEligibleMs
+        ? { cooldownEligibleAt: new Date(cooldownEligibleMs).toISOString() }
+        : {};
+    };
 
     if (policyEligibleConnections.length === 0 && availableConnections.length > 0) {
       const transportUnavailable = connections.filter(
@@ -1733,7 +1741,7 @@ export async function getProviderCredentials(
         lastError: `All ${provider} accounts reached configured quota threshold`,
         lastErrorCode: 429,
         poolRateLimit: describeEligiblePool(blockedByPolicy.map((e) => [e.id, e.resetAt])),
-        ...(cooldownEligibleAt ? { cooldownEligibleAt } : {}),
+        ...describeCooldownEligibleAt(),
       };
     }
 
@@ -1785,7 +1793,7 @@ export async function getProviderCredentials(
             getQuotaCache(c.id)?.nextResetAt || null,
           ]),
         ]),
-        ...(cooldownEligibleAt ? { cooldownEligibleAt } : {}),
+        ...describeCooldownEligibleAt(),
       };
     }
 
