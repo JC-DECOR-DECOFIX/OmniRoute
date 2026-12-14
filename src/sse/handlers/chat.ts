@@ -1630,7 +1630,7 @@ async function handleSingleModelChat(
           const retryDecision = getCooldownAwareRetryDecision({
             retryAfter:
               cooldownEligibleAt &&
-              (!credentials.retryAfter || cooldownEligibleAt < credentials.retryAfter)
+              !(Date.parse(credentials.retryAfter) <= Date.parse(cooldownEligibleAt))
                 ? cooldownEligibleAt
                 : credentials.retryAfter,
             settings: retrySettings,

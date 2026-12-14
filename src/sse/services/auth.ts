@@ -1675,15 +1675,21 @@ export async function getProviderCredentials(
     // When the next account back is one that was skipped only for a short cooldown, the
     // quota verdicts below also report that moment, so a caller can wait for it instead of
     // an exhausted account's reset (Claude continuity short wait). retryAfter is unchanged.
-    const cooldownEligibleAt = getEarliestFutureDate(
-      connections
-        .filter(
-          (connection) =>
-            connectionFilterStatus.get(connection.id) === "rateLimited" &&
-            !isTerminalConnectionStatusForModel(connection, provider, requestedModel)
-        )
-        .map((connection) => connection.rateLimitedUntil || null)
+    const cooldownEligibleMs = parseFutureDateMs(
+      getEarliestFutureDate(
+        connections
+          .filter(
+            (connection) =>
+              connectionFilterStatus.get(connection.id) === "rateLimited" &&
+              !isTerminalConnectionStatusForModel(connection, provider, requestedModel)
+          )
+          .map((connection) => connection.rateLimitedUntil || null)
+      )
     );
+    // Stored cooldowns may be epoch numbers; report ISO like retryAfter.
+    const cooldownEligibleAt = cooldownEligibleMs
+      ? new Date(cooldownEligibleMs).toISOString()
+      : null;
 
     if (policyEligibleConnections.length === 0 && availableConnections.length > 0) {
       const transportUnavailable = connections.filter(
