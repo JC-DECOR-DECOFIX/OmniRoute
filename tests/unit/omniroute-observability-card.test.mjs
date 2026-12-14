@@ -113,6 +113,13 @@ test("the 19/11 report renders the approved card v1, apart from the badge and th
   expected.root.children[0].items[2].value = "16:42:41";
   expected.root.children[1].rows[1].h5z = "hoje 20:29";
   expected.root.children[2].items[0].value = "16:39 · conta 2 → conta 1";
+  // The login-alert mock approved on 2026-12-14 names a spent quota in the state column
+  // ("Cota esgotada até 03h00") instead of v1's generic badge.
+  expected.root.children[1].rows[1].estado = { text: "Cota esgotada até 20h29", tone: "warning" };
+  expected.root.children[1].rows[2].estado = {
+    text: "Cota esgotada até 23/11 02h59",
+    tone: "warning",
+  };
   assert.deepEqual(doc, expected);
 });
 
@@ -178,6 +185,10 @@ test("account states follow the panel", () => {
   three.inUse = false;
   let doc = render(r, AT);
   assert.deepEqual(row(doc, 2).estado, { text: "Em espera até 17:10", tone: "warning" });
+  // Its week is at 100%: the 2026-12-14 mock names the spent quota and when it renews.
+  assert.deepEqual(row(doc, 3).estado, { text: "Cota esgotada até 23/11 02h59", tone: "warning" });
+  three.quota.windows.weekly.usedPercent = 60;
+  doc = render(r, AT);
   assert.deepEqual(row(doc, 3).estado, { text: "Ociosa" });
   // Without a confirmed reading nothing is shown and the account is unavailable.
   three.quota.status = "unavailable";

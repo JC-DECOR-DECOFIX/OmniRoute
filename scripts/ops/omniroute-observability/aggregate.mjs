@@ -272,6 +272,68 @@ function accountState(row, now) {
   return { state: "active", until: null };
 }
 
+// The error columns an account's login state is read from, when the database has them.
+const LOGIN_COLUMNS = ["error_code", "last_error", "last_error_at", "last_error_type"];
+const REFRESH_REFUSED_CODES = new Set(["unrecoverable_refresh_error", "invalid_grant"]);
+const REFRESH_REFUSED_TEXT =
+  /invalid_grant|refresh token (?:expired|consumed|revoked)|unrecoverable_refresh_error/i;
+
+function loginColumns(db) {
+  const present = new Set(
+    db
+      .prepare("PRAGMA table_info(provider_connections)")
+      .all()
+      .map((column) => column.name)
+  );
+  return LOGIN_COLUMNS.filter((name) => present.has(name));
+}
+
+/**
+ * Whether the account lost its login: Anthropic refused the token renewal, or Omni Route marked
+ * the token expired. Only a new OAuth login brings it back. The stored error text is classified
+ * here and never published; `since` is when the error was recorded.
+ */
+function loginState(row) {
+  const status = typeof row.test_status === "string" ? row.test_status.trim().toLowerCase() : "";
+  const codes = [row.last_error_type, row.error_code].map((value) =>
+    typeof value === "string" ? value.trim().toLowerCase() : ""
+  );
+  const refused =
+    codes.some((code) => REFRESH_REFUSED_CODES.has(code)) ||
+    (typeof row.last_error === "string" && REFRESH_REFUSED_TEXT.test(row.last_error));
+  if (status !== "expired" && !(refused && !row.is_active)) return null;
+  return {
+    state: "missing",
+    since: isoOf(row.last_error_at),
+    cause: refused ? "refresh_refused" : "expired",
+  };
+}
+
+/** A quota window spent to 100% that has not renewed yet. */
+function quotaSpent(quota, now) {
+  return ["fiveHour", "weekly"].some((name) => {
+    const w = quota?.windows?.[name];
+    if (!w || w.state !== "reported" || !(w.usedPercent >= 100)) return false;
+    const resetsAt = parseTime(w.resetsAt);
+    return resetsAt === null || resetsAt > now;
+  });
+}
+
+/**
+ * How many authorized accounts can serve Opus now: logged in, active, not terminal and with
+ * quota. A short cooldown still counts; the gateway waits for it.
+ */
+function opusPool(accounts, now) {
+  const pool = accounts.filter((account) => account.authorized);
+  const usable = pool.filter(
+    (account) =>
+      account.login === null &&
+      (account.state === "active" || account.state === "cooldown") &&
+      !quotaSpent(account.quota, now)
+  );
+  return { usable: usable.length, total: pool.length };
+}
+
 const TERMINAL_MODEL = "gpt-6.2-sol";
 const TERMINAL_TARGET = `codex/${TERMINAL_MODEL}`;
 const TERMINAL_CODEX = `(provider = 'codex' AND model = '${TERMINAL_MODEL}'
@@ -564,9 +626,12 @@ function terminalStatus(db, now, served) {
 
 /** `authorized` lists the connection ids the operator approved for the Claude pool. */
 export function buildUsageReport(db, { now = Date.now(), authorized = [], gateway = {} } = {}) {
+  const extra = loginColumns(db)
+    .map((name) => `, ${name}`)
+    .join("");
   const connections = db
     .prepare(
-      `SELECT id, email, priority, is_active, test_status, rate_limited_until
+      `SELECT id, email, priority, is_active, test_status, rate_limited_until${extra}
          FROM provider_connections WHERE provider = ? ORDER BY priority, id`
     )
     .all(PROVIDER)
@@ -603,6 +668,7 @@ export function buildUsageReport(db, { now = Date.now(), authorized = [], gatewa
       state,
       stateUntil: until,
       testStatus: matching(row.test_status, ERROR_TYPE_RE),
+      login: loginState(row),
       inUse: activeIds.has(row.id),
       servedLatest: served?.connection_id === row.id,
       lastServedAt: lastServed.get(row.id) ?? null,
@@ -648,6 +714,7 @@ export function buildUsageReport(db, { now = Date.now(), authorized = [], gatewa
       reserve: selection.reserve,
       selectionSource: selection.source,
       gatewayEvaluatedAt: selection.gatewayEvaluatedAt,
+      opus: opusPool(accounts, now),
     },
     current,
     inUse: active,

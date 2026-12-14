@@ -704,6 +704,16 @@ test("configuration rejects a socket listener and malformed ids", (t) => {
   });
 });
 
+test("configuration rejects a login notice channel that is not offered or has no recipient", (t) => {
+  const { dir, write } = privateDir(t);
+  const base = { dbPath: join(dir, "db.sqlite"), tokenFile: join(dir, "token") };
+  const config = (value) => loadConfig(write("config.json", JSON.stringify(value)));
+  assert.throws(() => config({ ...base, notify: { channel: "sms" } }), /channel/);
+  assert.throws(() => config({ ...base, notify: { channel: "imessage" } }), /to/);
+  assert.equal(config(base).notify, undefined);
+  assert.equal(config({ ...base, notify: { channel: "none" } }).notify.channel, "none");
+});
+
 test("a port already in use ends the service with a non-zero exit", async (t) => {
   const { dir, write } = privateDir(t);
   const blocker = net.createServer();
