@@ -665,7 +665,12 @@
     const poolIds = r.pool.authorized.filter(str);
     const poolNumber = (shortId) => { const i = poolIds.indexOf(shortId); return i < 0 ? null : i + 1; };
     const { cur, account: curAccount } = current();
-    drawConsumption(r);
+    // A malformed consumption section never stops the rest of the panel from drawing.
+    try { drawConsumption(r); } catch (error) {
+      $("use").hidden = true;
+      $("foot-use").hidden = true;
+      happy.debug.log("omni-route consumption not drawn", null, "warn");
+    }
 
     const curAt = cur ? time(cur.at) : null;
     $("cur-at").textContent = curAt ? hms(curAt) : "";

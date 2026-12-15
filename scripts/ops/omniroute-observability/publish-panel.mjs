@@ -5,7 +5,8 @@
 // Usage: node publish-panel.mjs /absolute/path/to/config.json [--write]
 
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { exchange, loadConfig, readPrivateFile } from "./server.mjs";
 
 const PANEL_FILE = "index.html";
@@ -41,8 +42,12 @@ export async function publishPanel({ config, html, write = false, log = console.
   const head = await call({ socketPath, token, method: "GET", path: base });
   if (head.status !== 200) throw new Error(`artifact read returned HTTP ${head.status}`);
   const artifact = head.json?.artifact;
-  if (artifact?.status !== "active" || !VERSION_RE.test(artifact.version ?? "")) {
-    throw new Error("panel artifact is not active or has no version");
+  if (
+    artifact?.status !== "active" ||
+    !VERSION_RE.test(artifact.version ?? "") ||
+    !Number.isInteger(artifact.latestVersion)
+  ) {
+    throw new Error("panel artifact is not active or has invalid version metadata");
   }
   const current = await call({
     socketPath,
@@ -65,7 +70,8 @@ export async function publishPanel({ config, html, write = false, log = console.
   return { changed: true, written: true };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Same entry check as server.mjs: paths with spaces, accents or symlinks still match.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const [configPath, flag] = process.argv.slice(2);
   const html = readFileSync(new URL("./panel/index.html", import.meta.url), "utf8");
   publishPanel({ config: loadConfig(configPath), html, write: flag === "--write" }).catch((error) => {

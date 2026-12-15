@@ -264,4 +264,24 @@ test("panel: the section and texts of the approved mock, at the end above the fo
   // Built with textContent only: no report value is ever parsed as HTML.
   const script = html.slice(html.indexOf("function drawConsumption"), html.indexOf("const view = happy.kv.track(KEY);"));
   assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML/.test(script));
+  // A malformed section is caught and hidden; the rest of the panel still draws.
+  assert.match(html, /try \{ drawConsumption\(r\); \} catch/);
+});
+
+test("publish-panel runs from a path with spaces and accents, as a dry run by default", async (t) => {
+  const { spawnSync } = await import("node:child_process");
+  const { cpSync, mkdirSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "omni painel ção "));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const src = new URL("../../scripts/ops/omniroute-observability/", import.meta.url);
+  const dst = join(dir, "obs");
+  mkdirSync(dst);
+  cpSync(src, dst, { recursive: true });
+  // A config without the happy block: the entry runs and refuses with a clear message.
+  const cfg = join(dir, "config.json");
+  writeFileSync(cfg, JSON.stringify({ dbPath: "/x/storage.sqlite", tokenFile: "/x/token" }));
+  chmodSync(cfg, 0o600);
+  const run = spawnSync(process.execPath, [join(dst, "publish-panel.mjs"), cfg], { encoding: "utf8" });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /publish failed: config.happy is incomplete/);
 });
