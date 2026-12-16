@@ -74,7 +74,7 @@
   .rf-msg.warn { color: var(--color-text-warning, #ffab00); }
   .seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 3px; border-radius: 8px; background: var(--color-background-tertiary, color-mix(in srgb, var(--happy-text) 8%, transparent)); }
   .seg button { height: 28px; border: 0; border-radius: 6px; font: inherit; font-size: 12px; font-weight: 500; color: var(--happy-text); background: transparent; cursor: pointer; }
-  .seg button[aria-pressed="true"] { font-weight: 600; background: var(--happy-background, #fff); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+  .seg button[aria-pressed="true"] { font-weight: 600; background: light-dark(#fff, color-mix(in srgb, var(--happy-text) 24%, transparent)); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
   .seg button:focus-visible { outline: 2px solid var(--happy-accent); outline-offset: 1px; }
   .use-total { font-size: 26px; font-weight: 600; line-height: 32px; font-variant-numeric: tabular-nums; }
   .use-sub { font-size: 12px; line-height: 17px; color: var(--happy-muted); font-variant-numeric: tabular-nums; }
