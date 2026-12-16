@@ -443,6 +443,42 @@ without the account or the error text.
 arguments, and needs `to` (`+55…` or an e-mail). It is not enabled on this Mac: it needs the
 Automation permission for Messages, which the operator grants.
 
+### Consumption at API list price (approved mock, 2026-12-15)
+
+With a `consumption` block (`{}` takes the defaults: `timeZone` `America/Sao_Paulo`, `intervalMs`
+60000, `fx` true, `fxStateFile` `fx-state.json` beside the config), the report gains a
+`consumption` section and the panel shows "Consumo em preço de API" at its end, above the footer,
+with Hoje / 7 dias / Mês.
+
+- Source: `usage_history` (successful requests of the `claude` and `codex` providers), only token
+  counters and model names. Periods are cut at local midnight in `timeZone`; "7 dias" is today and
+  the six days before it. Recomputed at most once per `intervalMs` (about 40 ms on this Mac).
+- Tokens: `tokens_input` already holds the cached tokens, so input without cache is
+  `tokens_input − tokens_cache_read − tokens_cache_creation`; reasoning is inside the output.
+- Prices: US$ per million tokens in `consumption.mjs` (`PRICES`, `PRICES_AS_OF`, `PRICE_SOURCES`),
+  from the Anthropic and OpenAI list pages. Omni Route's own table prices Claude at zero and does
+  not know the current models, so it is not used. The value is a floor: cache writes at the
+  5-minute rate, Haiku 5.5 at its short-prompt tier, OpenAI at its short-context tier. A model
+  without a list price stays out of the total and is counted apart. Update the table when a model
+  or a price changes.
+- Rate: PTAX selling rate of the Banco Central (`olinda.bcb.gov.br`, public, nothing is sent),
+  the latest bulletin of the last 7 days, fetched at most every 6 h (15 min after a failure) and
+  kept in `fxStateFile`. Without a rate the section shows dollars only; `fx: false` never calls
+  the Banco Central.
+- A failure of this section leaves `consumption: { error }` and never takes the report down.
+
+### Publishing the panel
+
+The panel is the HTML artifact named in the `happy` block. From a merged commit:
+
+```bash
+node scripts/ops/omniroute-observability/publish-panel.mjs ~/.omniroute/observability/config.json          # dry run
+node scripts/ops/omniroute-observability/publish-panel.mjs ~/.omniroute/observability/config.json --write  # new version
+```
+
+It reads the artifact's latest `index.html`, says whether it changed, and with `--write` sends it as
+a new version (`PATCH /v0/artifacts/:id`, `If-Match`). The daemon token is never printed.
+
 ## Installation on this Mac
 
 Deploy from a merged commit of `jc/macos-v3.8.50`, never from a working tree.
@@ -451,7 +487,7 @@ Deploy from a merged commit of `jc/macos-v3.8.50`, never from a working tree.
 SHA=$(git rev-parse --short=8 HEAD)
 DEST=~/.omniroute/observability/$SHA
 mkdir -p "$DEST"
-cp scripts/ops/omniroute-observability/{aggregate,card,notify,selection,server}.mjs "$DEST/"
+cp scripts/ops/omniroute-observability/{aggregate,card,consumption,notify,selection,server}.mjs "$DEST/"
 ln -sfn "$DEST" ~/.omniroute/observability/current
 ```
 

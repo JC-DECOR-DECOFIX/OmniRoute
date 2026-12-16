@@ -15,11 +15,12 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
-import { isAbsolute } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { buildUsageReport, sanitizeReason } from "./aggregate.mjs";
 import { CARD_FILE, createCardPublisher, render } from "./card.mjs";
+import { createConsumptionReader, createFxSource, fetchJson } from "./consumption.mjs";
 import { channelSender, createLoginNotifier, fileStore, notifySettings } from "./notify.mjs";
 
 export const USAGE_PATH = "/internal/omni-route/usage";
@@ -103,6 +104,7 @@ export function loadConfig(path) {
   }
   if (config.refresh !== undefined) validateRefresh(config);
   if (config.card !== undefined) validateCard(config);
+  if (config.consumption !== undefined) consumptionSettings(config, path);
   // The login notice: off ("none") unless the config names a channel.
   notifySettings(config, path);
   return config;
@@ -193,6 +195,36 @@ function validateCard(config) {
   } catch {
     throw new Error("config.card.timeZone must be an IANA time zone");
   }
+}
+
+const CONSUMPTION_DEFAULTS = { timeZone: "America/Sao_Paulo", intervalMs: 60_000, fx: true };
+
+/**
+ * The consumption settings with their defaults applied, or null when the block is absent.
+ * `fx: false` keeps the section in dollars only and never calls the Banco Central.
+ */
+export function consumptionSettings(config, configPath) {
+  if (config.consumption === undefined) return null;
+  const block = config.consumption;
+  if (!block || typeof block !== "object" || Array.isArray(block)) {
+    throw new Error("config.consumption must be an object");
+  }
+  const merged = { ...CONSUMPTION_DEFAULTS, ...block };
+  try {
+    if (typeof merged.timeZone !== "string") throw new TypeError("not a string");
+    new Intl.DateTimeFormat("pt-BR", { timeZone: merged.timeZone });
+  } catch {
+    throw new Error("config.consumption.timeZone must be an IANA time zone");
+  }
+  if (!integerIn(merged.intervalMs, 15_000, 60 * 60_000)) {
+    throw new Error("config.consumption.intervalMs must be an integer from 15000 to 3600000");
+  }
+  if (typeof merged.fx !== "boolean") throw new Error("config.consumption.fx must be true or false");
+  const fxStateFile = merged.fxStateFile ?? join(dirname(configPath), "fx-state.json");
+  if (typeof fxStateFile !== "string" || !isAbsolute(fxStateFile)) {
+    throw new Error("config.consumption.fxStateFile must be an absolute path");
+  }
+  return { timeZone: merged.timeZone, intervalMs: merged.intervalMs, fx: merged.fx, fxStateFile };
 }
 
 /** The card settings with their defaults applied, or null when the block is absent. */
@@ -337,11 +369,18 @@ export function excludedConnections(db, now) {
   return ids;
 }
 
-export function sqliteReader({ dbPath, authorized, gateway }) {
+export function sqliteReader({ dbPath, authorized, gateway, consumption = null }) {
   return (now) => {
     const db = new DatabaseSync(dbPath, { readOnly: true });
     try {
-      return buildUsageReport(db, { now, authorized, gateway });
+      const report = buildUsageReport(db, { now, authorized, gateway });
+      if (!consumption) return report;
+      // The consumption section never takes the account report down with it.
+      try {
+        return { ...report, consumption: consumption(db, now) };
+      } catch (error) {
+        return { ...report, consumption: { error: readFailure(error) } };
+      }
     } finally {
       db.close();
     }
@@ -1115,11 +1154,25 @@ async function main(configPath) {
   const pollMs = config.pollIntervalMs ?? DEFAULT_POLL_MS;
   const refresh = refreshSettings(config);
   let refresher = null;
+  // Tokens of the period at API list price, in reais with the PTAX of the Banco Central.
+  const usage = consumptionSettings(config, configPath);
+  let fx = null;
+  if (usage?.fx) {
+    const store = fileStore(usage.fxStateFile);
+    fx = createFxSource({ fetchJson, load: store.load, save: store.save, log });
+  }
   const observer = createObserver({
     read: sqliteReader({
       dbPath: config.dbPath,
       authorized: config.authorizedConnections ?? [],
       gateway: config.gateway ?? {},
+      consumption: usage
+        ? createConsumptionReader({
+            intervalMs: usage.intervalMs,
+            timeZone: usage.timeZone,
+            fx: () => fx?.current() ?? null,
+          })
+        : null,
     }),
     pollMs,
     refreshState: () => refresher?.state() ?? null,
@@ -1290,6 +1343,8 @@ async function main(configPath) {
   const publishTick = flush ? coalesce(() => flush().catch(() => {})) : null;
   let lastPollError = null;
   const tick = async () => {
+    // Not awaited: the Banco Central is asked at most every 6 h and never holds up the report.
+    fx?.tick();
     observer.poll();
     const pollError = observer.payload().observer.lastError;
     if (pollError !== lastPollError)
