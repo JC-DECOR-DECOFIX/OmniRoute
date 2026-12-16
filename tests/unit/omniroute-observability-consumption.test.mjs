@@ -268,6 +268,17 @@ test("panel: the section and texts of the approved mock, at the end above the fo
   assert.match(html, /try \{ drawConsumption\(r\); \} catch/);
 });
 
+test("panel: a theme variable the app does not provide never falls back to a fixed color", () => {
+  const html = readFileSync(new URL("../../scripts/ops/omniroute-observability/panel/index.html", import.meta.url), "utf8");
+  // What Happy documents for artifact pages (docs/recipe/artifact-apps.md). Any other --happy-*
+  // always takes its fallback, so a fixed color there is right in only one of the two themes.
+  const provided = new Set(["text", "muted", "faint", "border", "surface", "accent", "added", "removed"]);
+  const fixed = [...html.matchAll(/var\(--happy-([a-z-]+),\s*(?:#|rgb|white|black)/g)].map((m) => m[1]);
+  assert.deepEqual(fixed.filter((name) => !provided.has(name)), []);
+  // The selected period: white in light as in the mock, a lighter tone under light text in dark.
+  assert.match(html, /\.seg button\[aria-pressed="true"\] \{[^}]*background: light-dark\(#fff, color-mix\(in srgb, var\(--happy-text\)/);
+});
+
 test("publish-panel runs from a path with spaces and accents, as a dry run by default", async (t) => {
   const { spawnSync } = await import("node:child_process");
   const { cpSync, mkdirSync } = await import("node:fs");
