@@ -11,6 +11,9 @@ import {
 } from "@/lib/oauth/providers";
 import {
   persistOAuthConnection,
+  boundLogin,
+  renewBoundLogin,
+  OAuthBindingError,
   buildOAuthConnectionCreatePayload,
   findExistingOAuthConnectionMatch,
 } from "@/lib/oauth/connectionPersistence";
@@ -450,6 +453,7 @@ export async function POST(
       }
     }
 
+    const targeted = boundLogin(provider, rawBody?.connectionId);
     let body: any = rawBody;
     if (action === "exchange") {
       const validation = validateBody(oauthExchangeSchema, rawBody);
@@ -483,6 +487,8 @@ export async function POST(
       body = validation.data;
     }
 
+    // Other providers historically used email dedup on exchange and poll.
+    if (!targeted && (action === "exchange" || action === "poll")) delete body.connectionId;
     if (action === "exchange") {
       const { code, redirectUri, connectionId, codeVerifier, state } = body;
       const normalizedState = typeof state === "string" && state.length > 0 ? state : undefined;
@@ -539,7 +545,9 @@ export async function POST(
         : null;
 
       let connection: any;
-      if (tokenData.email) {
+      if (boundLogin(provider, connectionId)) {
+        connection = await renewBoundLogin(provider, tokenData, connectionId, expiresAt);
+      } else if (tokenData.email) {
         const existing = await getProviderConnections({ provider });
         // Codex accounts sharing an email require workspaceId/chatgptUserId
         // agreement to be treated as the same account (#7737).
@@ -626,7 +634,9 @@ export async function POST(
           : null;
 
         let connection: any;
-        if (result.tokens.email) {
+        if (boundLogin(provider, connectionId)) {
+          connection = await renewBoundLogin(provider, result.tokens, connectionId, expiresAt);
+        } else if (result.tokens.email) {
           const existing = await getProviderConnections({ provider });
           // Codex accounts sharing an email require workspaceId/chatgptUserId
           // agreement to be treated as the same account (#7737).
@@ -763,7 +773,9 @@ export async function POST(
           : null;
 
         let connection: any;
-        if (tokenData.email) {
+        if (boundLogin(provider, connectionId)) {
+          connection = await renewBoundLogin(provider, tokenData, connectionId, expiresAt);
+        } else if (tokenData.email) {
           const existing = await getProviderConnections({ provider });
           // Codex accounts sharing an email require workspaceId/chatgptUserId
           // agreement to be treated as the same account (#7737).
@@ -803,6 +815,8 @@ export async function POST(
           },
         });
       } catch (exchangeErr: any) {
+        if (exchangeErr instanceof OAuthBindingError)
+          return NextResponse.json({ success: false, error: exchangeErr.message }, { status: 409 });
         console.error("OAuth exchange error:", exchangeErr);
         return NextResponse.json(
           { success: false, error: "Internal server error" },
@@ -958,6 +972,8 @@ export async function POST(
 
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });
   } catch (error) {
+    if (error instanceof OAuthBindingError)
+      return NextResponse.json({ success: false, error: error.message }, { status: 409 });
     console.error("OAuth POST error:", error);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }

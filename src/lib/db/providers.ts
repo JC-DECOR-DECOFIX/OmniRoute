@@ -838,7 +838,11 @@ function _updateConnectionRow(db: DbLike, id: string, data: JsonRecord) {
   ).run(_buildUpdateConnectionRowParams(id, data, now));
 }
 
-export async function updateProviderConnection(id: string, data: JsonRecord) {
+export async function updateProviderConnection(
+  id: string,
+  data: JsonRecord,
+  validateCurrent?: (current: Readonly<JsonRecord>) => void
+) {
   const db = getDbInstance() as unknown as DbLike;
   // The incoming value only. A connection that already holds the password has
   // to stay editable, or an operator cannot repair the one this guard exists
@@ -866,6 +870,8 @@ export async function updateProviderConnection(id: string, data: JsonRecord) {
       }
     }
     const existingCamel = toRecord(rowToCamel(existing));
+    // Assert the OAuth binding on the row we actually update, after all awaits.
+    if (validateCurrent) validateCurrent(decryptConnectionFields({ ...existingCamel }));
     const merged: JsonRecord = {
       ...existingCamel,
       ...data,

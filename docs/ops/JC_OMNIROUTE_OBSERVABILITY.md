@@ -579,6 +579,21 @@ The separate `omni-route/mini-16-health` heartbeat expires after 30 seconds. Che
 never trigger a provider quota sync. Reports older than 150 seconds cannot imply a login
 failure. Codex accounts require a restricted active terminal grant covering the entire configured
 Claude pool. An older publisher without that field does not list Codex accounts.
-This version reads account status only and has no link to the dashboard. To roll back,
-unload only the client agent and republish the previous panel HTML. No changes to
-credentials or the gateway are needed.
+
+Install the gateway with the same-account policy first. In run mode the client checks
+the installed HTML byte for byte at startup. Restart it after publishing a new version.
+Only the local numbered artifact offers Reconectar for an unambiguous expired login.
+The short-lived request in `omni-route/mini-16-open` names the provider and connection,
+never a URL. The client rechecks the account, panel revision, tunnel and gateway policy
+before opening one of two fixed provider pages in the default browser. The local daemon
+and its paired writers are trusted. The nonce limits replay, it does not authenticate a user.
+Opening a page does not authorize or save anything.
+
+Select **Reautenticar esta conexão** on the matching email in the authenticated dashboard.
+Complete the provider flow in this browser, including manual code or callback entry if
+needed. Never paste these into Happy. The targeted exchange checks the existing row
+inside the database transaction. A changed identity or unavailable binding fails closed.
+The panel waits for a newer active observation with the same ID and email.
+To roll back, unload the client job, restore the previous panel and restart its matching
+client. Older gateways cannot enable this action. Never restore a production database
+snapshot over later logins.

@@ -4,6 +4,9 @@ import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import {
   createMirror,
+  createLauncher,
+  protectedGateway,
+  launchProvider,
   isMiniTunnel,
 } from "../../scripts/ops/omniroute-observability/mini-client.mjs";
 const id = "a".repeat(24);
@@ -46,7 +49,9 @@ function panel(t, first, client = true) {
     },
   };
   const health = { ...view };
+  const writes = [];
   const dom = new JSDOM(html, {
+    url: "happy-artifact://" + id + "-v1/index.html",
     runScripts: "dangerously",
     beforeParse(win) {
       win.happy = {
@@ -54,6 +59,7 @@ function panel(t, first, client = true) {
         onStatus() {},
         debug: { log() {} },
         kv: {
+          set: async (key, value) => writes.push([key, { ...value }]),
           track: (key) =>
             key === (client ? "omni-route/mini-16" : "omni-route/usage")
               ? view
@@ -79,7 +85,7 @@ function panel(t, first, client = true) {
     button.addEventListener("click", (e) => e.preventDefault());
     button.click();
   };
-  return { root, send, click, health };
+  return { root, send, click, health, writes };
 }
 test("old reports cannot show an outage as a login failure, even on a new KV write", (t) => {
   const { root, send } = panel(t, sample(-300000));
@@ -232,4 +238,143 @@ test("distinct Codex connections can use the same address in read mode", (t) => 
   click("Codex");
   assert.equal(root.querySelectorAll(".identity").length, 2);
   assert.match(root.textContent, /2 · me@/);
+});
+
+test("reconnect is local, needs a protected tunnel and confirms only a newer matching active login", async (t) => {
+  for (const provider of ["Claude", "Codex"]) {
+    const r = sample(-60000);
+    r.codexAccounts = r.accounts;
+    const { click, send, health, root, writes } = panel(t, r);
+    if (provider === "Codex") click(provider);
+    assert.doesNotMatch(root.textContent, /Reconectar/);
+    health.value.site = id + "-v1.c123";
+    health.value.challenge = "fresh";
+    health.draw();
+    assert.doesNotMatch(root.textContent, /Reconectar/);
+    health.value.site = id + "-v1";
+    health.draw();
+    click("Reconectar");
+    assert.match(root.textContent, /Reautenticar esta conexão/);
+    click("Abrir OmniRoute");
+    assert.deepEqual(writes, [
+      ["omni-route/mini-16-open", { challenge: "fresh", provider, id: "one" }],
+    ]);
+    click("Verificar no mini");
+    send(r);
+    assert.match(root.textContent, /Verificando/);
+    const next = sample(-30000);
+    next.codexAccounts = next.accounts;
+    send(next);
+    assert.match(root.textContent, /ainda não confirmou/);
+    Object.assign(next.accounts[0], { state: "active", testStatus: "active", login: null });
+    next.generatedAt = sample(-20000).generatedAt;
+    send(next, false);
+    assert.doesNotMatch(root.textContent, /Conta reconectada/);
+    send(next);
+    assert.match(root.textContent, /Conta reconectada · me@example.com/);
+    send(sample(-180000));
+    assert.doesNotMatch(root.textContent, /Conta reconectada|@example.com/);
+  }
+});
+test("changed binding and timeouts cannot signal a successful login", (t) => {
+  for (const timeout of [false, true]) {
+    const { root, click, send, health } = panel(t, sample(-10000));
+    Object.assign(health.value, { site: id + "-v1", challenge: "test" });
+    health.draw();
+    click("Reconectar");
+    click("Abrir OmniRoute");
+    const r = sample(timeout ? 602000 : 0);
+    if (timeout) root.ownerDocument.defaultView.Date.now = () => Date.now() + 602000;
+    else r.accounts[0].email = "someone@example.com";
+    Object.assign(r.accounts[0], { login: null, state: "active", testStatus: "active" });
+    send(r);
+    assert.match(root.textContent, timeout ? /prazo/ : /não confere/);
+    assert.doesNotMatch(root.textContent, /Conta reconectada|Abrir OmniRoute/);
+  }
+});
+test("only the fixed provider dashboard can be opened, once, through a verified gateway", async () => {
+  for (const failure of [
+    "none",
+    "codex",
+    "legacy",
+    "stale",
+    "different",
+    "version",
+    "tunnel",
+    "duplicate",
+    "healthy",
+    "disconnect",
+    "expired",
+    "invalid",
+    "restart",
+  ]) {
+    const r = sample();
+    if (failure === "codex") r.codexAccounts = r.accounts;
+    const opened = [];
+    let req;
+    const call = async (path) =>
+      path.endsWith("-open")
+        ? req
+        : {
+            id,
+            type: "html",
+            status: "active",
+            title: "Claude · Omni Route",
+            latestVersion: req && failure === "version" ? 2 : 1,
+          };
+    const make = () =>
+      createLauncher(
+        config,
+        1,
+        call,
+        () => failure !== "tunnel",
+        async () => failure !== "legacy",
+        (provider) => launchProvider(provider, (cmd, args) => opened.push([cmd, ...args]))
+      );
+    const act = make();
+    const initial = await act(r);
+    if (failure === "legacy") assert.deepEqual(initial, {});
+    const provider = failure === "codex" ? "Codex" : "Claude";
+    req = { challenge: initial.challenge, provider, id: "one", url: "https://example.invalid" };
+    if (failure === "stale") r.observer.servedAt = sample(-200000).generatedAt;
+    if (failure === "different") r.accounts[0].email = "different@example.com";
+    if (failure === "healthy") r.accounts[0].login = null;
+    if (failure === "duplicate") r.accounts.push({ ...r.accounts[0] });
+    if (failure === "disconnect") await act(null);
+    if (failure === "invalid") req.provider = "anything";
+    const clock = Date.now;
+    if (failure === "expired") Date.now = () => clock() + 31000;
+    try {
+      const current = failure === "restart" ? make() : act;
+      await current(r);
+      await current(r);
+    } finally {
+      Date.now = clock;
+    }
+    assert.deepEqual(
+      opened,
+      ["none", "codex"].includes(failure)
+        ? [
+            [
+              "/usr/bin/open",
+              "http://127.0.0.1:20128/dashboard/providers/" + provider.toLowerCase(),
+            ],
+          ]
+        : [],
+      failure
+    );
+  }
+  assert.throws(() => launchProvider("other"));
+  for (const [status, policy] of [
+    [200, null],
+    [503, "same-account-v1"],
+    [200, "same-account-v1"],
+  ]) {
+    const ok = await protectedGateway(async (url, options) => {
+      assert.equal(url, "http://127.0.0.1:20128/api/health/ping");
+      assert.equal(options.redirect, "error");
+      return { status, headers: { get: () => policy } };
+    });
+    assert.equal(ok, status === 200 && !!policy);
+  }
 });

@@ -57,6 +57,7 @@ async function request(path, value) {
     deadlineMs: 10000,
     label: "mini client",
   });
+  if (!body && path.endsWith("-open") && reply.status === 404) return null;
   if (reply.status < 200 || reply.status >= 300) throw new Error("Happy unavailable");
   if (body) return null;
   const result = JSON.parse(reply.text);
@@ -75,7 +76,127 @@ function checkTarget({ artifactId, sourceId, miniAddress }) {
   }
 }
 
-export function createMirror(config, call = request, check = isMiniTunnel) {
+// Never accept URLs, commands, credentials or OAuth callbacks from the artifact.
+export function launchProvider(provider, run = execFileSync) {
+  if (provider !== "Claude" && provider !== "Codex") throw new Error("Unexpected provider");
+  const url =
+    provider === "Claude"
+      ? "http://127.0.0.1:20128/dashboard/providers/claude"
+      : "http://127.0.0.1:20128/dashboard/providers/codex";
+  run("/usr/bin/open", [url], { stdio: "ignore", timeout: 5000 });
+}
+
+export async function protectedGateway(get = fetch) {
+  try {
+    const res = await get("http://127.0.0.1:20128/api/health/ping", {
+      redirect: "error",
+      cache: "no-store",
+      signal: AbortSignal.timeout(3000),
+    });
+    await res.body?.cancel();
+    return res.status === 200 && res.headers.get("x-jc-reauth") === "same-account-v1";
+  } catch {
+    return false;
+  }
+}
+
+function eligible(report) {
+  const obs = report.observer;
+  if (
+    obs?.status !== "fresh" ||
+    obs.lastError !== null ||
+    ![report.generatedAt, obs.servedAt, obs.lastSuccessAt].every((value) => {
+      const age = Date.now() - Date.parse(value);
+      return age >= -60000 && age <= 150000;
+    })
+  )
+    return [];
+  const list = [];
+  for (const provider of ["Claude", "Codex"]) {
+    const data = provider === "Claude" ? report.accounts : report.codexAccounts;
+    if (!Array.isArray(data)) continue;
+    const rows = data.filter((a) => a?.authorized === true);
+    if (
+      !rows.every((a) =>
+        [a.connectionId, a.email].every((v) => typeof v === "string" && v.trim())
+      ) ||
+      new Set(rows.map((a) => a.connectionId)).size !== rows.length
+    )
+      continue;
+    if (
+      provider === "Claude" &&
+      (!Array.isArray(report.pool?.authorized) ||
+        rows.length !== report.pool.authorized.length ||
+        !rows.every((a) => report.pool.authorized.includes(a.shortId)))
+    )
+      continue;
+    for (const row of rows) {
+      if (
+        row.login?.state === "missing" &&
+        !rows.some(
+          (a) => a !== row && a.email.trim().toLowerCase() === row.email.trim().toLowerCase()
+        )
+      )
+        list.push({ provider, id: row.connectionId, email: row.email });
+    }
+  }
+  return list;
+}
+
+// Requests expire on restart, disconnect, version change or a different account reading.
+// Keep the previous nonce for a click concurrent with publication of a heartbeat.
+export function createLauncher(
+  config,
+  version,
+  call = request,
+  check = isMiniTunnel,
+  probe = protectedGateway,
+  open = launchProvider
+) {
+  const id = config.artifactId,
+    site = id + "-v" + version;
+  let issued = [],
+    lastOpen = 0;
+  return async (report) => {
+    const previous = issued;
+    issued = [];
+    if (!report || !Number.isSafeInteger(version) || version < 1) return {};
+    const candidates = eligible(report);
+    if (!candidates.length || !(await probe())) return {};
+    const head = await call("/v0/artifacts/" + id);
+    if (
+      head?.id !== id ||
+      head.latestVersion !== version ||
+      head.type !== "html" ||
+      head.status !== "active" ||
+      head.title !== "Claude · Omni Route"
+    )
+      return {};
+    const req = previous.length ? await call(target(id) + "-open") : null;
+    const now = Date.now();
+    const valid = previous.filter((x) => now >= x.at && now - x.at < 30000);
+    const nonce = valid.find((x) => x.key === req?.challenge);
+    const row = nonce?.candidates.find((a) => a.id === req.id && a.provider === req.provider);
+    let opened;
+    if (
+      row &&
+      now - lastOpen >= 15000 &&
+      check(config.miniAddress) &&
+      eligible(report).some(
+        (a) => a.id === row.id && a.provider === row.provider && a.email === row.email
+      )
+    ) {
+      lastOpen = now;
+      open(row.provider);
+      opened = nonce.key;
+    }
+    const challenge = randomUUID();
+    issued = [{ key: challenge, at: now, candidates }, ...(opened ? [] : valid.slice(0, 1))];
+    return { site, challenge, opened };
+  };
+}
+
+export function createMirror(config, call = request, check = isMiniTunnel, launcher) {
   checkTarget(config);
   const { artifactId: id, sourceId, miniAddress } = config;
   const source =
@@ -97,6 +218,7 @@ export function createMirror(config, call = request, check = isMiniTunnel) {
         throw new Error("Invalid mini report");
       }
     } catch (error) {
+      await launcher?.(null);
       await call(health, { tunnel: false, sourceOffline: true });
       throw error;
     }
@@ -107,7 +229,9 @@ export function createMirror(config, call = request, check = isMiniTunnel) {
       sent = key;
     }
     const reachable = check(miniAddress);
+    const capability = await launcher?.(reachable ? report : null).catch(() => ({}));
     await call(health, {
+      ...capability,
       tunnel: reachable,
       checkedAt: Date.now(),
       generatedAt: report.generatedAt,
@@ -140,7 +264,24 @@ async function main() {
     });
   }
   if (mode !== "--run" && mode !== "--once") throw new Error("Unknown mode");
-  const poll = createMirror(config);
+  const launcher = mode === "--run" ? createLauncher(config, panel.latestVersion) : undefined;
+  if (launcher) {
+    const html = readFileSync(new URL("./panel/index.html", import.meta.url), "utf8").replace(
+      "const MINI_CLIENT = false;",
+      "const MINI_CLIENT = true;"
+    );
+    const preview = await publishPanel({
+      config: { happy: { socketPath, tokenFile, artifactId } },
+      html,
+      log: () => {},
+    });
+    if (
+      preview.changed ||
+      (await request("/v0/artifacts/" + artifactId)).latestVersion !== panel.latestVersion
+    )
+      throw new Error("Panel version mismatch");
+  }
+  const poll = createMirror(config, request, isMiniTunnel, launcher);
   if (mode === "--once") {
     console.log("Panel updated, mini tunnel verified:", await poll());
     return;

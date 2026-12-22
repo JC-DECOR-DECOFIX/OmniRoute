@@ -119,6 +119,7 @@ export const importAgyAuthBulkSchema = z.object({
 });
 
 export const oauthExchangeSchema = z.object({
+  connectionId: z.string().trim().min(1).optional(),
   code: z.string().trim().min(1),
   redirectUri: z.string().trim().min(1),
   codeVerifier: z.string().trim().min(1).optional(),
@@ -126,6 +127,7 @@ export const oauthExchangeSchema = z.object({
 });
 
 export const oauthPollSchema = z.object({
+  connectionId: z.string().trim().min(1).optional(),
   deviceCode: z.string().trim().min(1),
   codeVerifier: z.string().optional(),
   extraData: z.unknown().optional(),
