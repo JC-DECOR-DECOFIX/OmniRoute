@@ -380,7 +380,13 @@ export default function OAuthModal({
       if (!provider) return;
       try {
         setError(null);
-
+        if (
+          (provider === "codex" || provider === "claude") &&
+          reauthConnection &&
+          !reauthConnection.id?.trim()
+        ) {
+          throw new Error(t("errorSessionIncomplete"));
+        }
         const grokWantsBrowser = provider === "grok-cli" && (opts?.grokBrowser ?? grokBrowserMode);
 
         // Device code flow
@@ -480,9 +486,11 @@ export default function OAuthModal({
         // On remote the server is unreachable — fall through to standard manual flow.
         if (PKCE_CALLBACK_SERVER_PROVIDERS.has(provider)) {
           if (isTrueLocalhost) {
+            const run = ++deviceFlowRunRef.current;
             try {
               const serverRes = await fetch(`/api/oauth/${provider}/start-callback-server`);
               const serverData = (await parseResponseBody(serverRes)) as Record<string, unknown>;
+              if (run !== deviceFlowRunRef.current) return;
               if (!serverRes.ok)
                 throw new Error(
                   getErrorMessage(serverData, serverRes.status, t("errorCallbackServerFailed"))
@@ -502,6 +510,7 @@ export default function OAuthModal({
               for (let i = 0; i < maxAttempts; i++) {
                 await new Promise((r) => setTimeout(r, 2000));
 
+                if (run !== deviceFlowRunRef.current) return;
                 const pollRes = await fetch(`/api/oauth/${provider}/poll-callback`, {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
@@ -509,6 +518,15 @@ export default function OAuthModal({
                 });
                 const pollData = (await parseResponseBody(pollRes)) as Record<string, unknown>;
 
+                if (run !== deviceFlowRunRef.current) return;
+                if (pollRes.status === 409) {
+                  setPolling(false);
+                  setError(
+                    getErrorMessage(pollData, pollRes.status, t("errorAuthorizationFailed"))
+                  );
+                  setStep("error");
+                  return;
+                }
                 if (pollData.success) {
                   setStep("success");
                   setPolling(false);
@@ -524,6 +542,7 @@ export default function OAuthModal({
               setPolling(false);
               throw new Error(t("errorAuthorizationTimeout"));
             } catch (pkceErr) {
+              if (run !== deviceFlowRunRef.current) return;
               console.warn(
                 `${provider} callback server failed, falling back to manual flow`,
                 pkceErr
@@ -847,6 +866,13 @@ export default function OAuthModal({
   const handleManualSubmit = async () => {
     try {
       setError(null);
+      if (provider === "codex" && reauthConnection) {
+        invalidateDeviceFlow();
+        // Access-only imports create a different connection and cannot renew this one.
+        if (/^eyJ/.test(callbackUrl.trim()) || looksLikeCodexSessionJson(callbackUrl)) {
+          throw new Error(t("errorImportAccessToken"));
+        }
+      }
       if (isCredentialBlob(callbackUrl)) {
         await submitCredentialBlob(provider, callbackUrl, reauthConnection, setStep, onSuccess);
         return;

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { finalizeTokens } from "@/lib/oauth/providers";
-import { persistOAuthConnection } from "@/lib/oauth/connectionPersistence";
+import { OAuthBindingError, persistOAuthConnection } from "@/lib/oauth/connectionPersistence";
 import {
   peekDeviceFlowTicket,
   claimDeviceFlowTicket,
@@ -23,10 +23,7 @@ import { sanitizeErrorMessage } from "@omniroute/open-sse/utils/error";
 const PROVIDER = "codex";
 
 // GET — validate the ticket so the public page can show "ready" vs "expired".
-export async function GET(
-  _request: Request,
-  { params }: { params: Promise<{ token: string }> }
-) {
+export async function GET(_request: Request, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
   const ticket = peekDeviceFlowTicket(token);
   if (!ticket || ticket.provider !== PROVIDER || ticket.status !== "pending") {
@@ -43,10 +40,7 @@ export async function GET(
 }
 
 // POST — the browser finished the device flow; consume the ticket and persist.
-export async function POST(
-  request: Request,
-  { params }: { params: Promise<{ token: string }> }
-) {
+export async function POST(request: Request, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
 
   let rawBody: any;
@@ -102,6 +96,11 @@ export async function POST(
   } catch (err: any) {
     // Release the claim so the visitor can retry within the link's lifetime.
     releaseDeviceFlowTicket(token);
+    if (err instanceof OAuthBindingError)
+      return NextResponse.json(
+        { success: false, error: OAuthBindingError.publicMessage },
+        { status: 409 }
+      );
     console.error("Codex public device-flow completion error:", err);
     return NextResponse.json(
       { success: false, error: sanitizeErrorMessage(err?.message) || "Failed to save connection" },

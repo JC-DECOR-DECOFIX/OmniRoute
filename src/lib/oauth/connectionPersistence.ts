@@ -51,6 +51,98 @@ function isSameCodexAccount(
   return Boolean(incomingUserId) && safeEqual(existingUserId, incomingUserId);
 }
 
+export class OAuthBindingError extends Error {
+  static readonly publicMessage = "A conta não confere. Nenhuma conexão foi substituída.";
+  constructor() {
+    super(OAuthBindingError.publicMessage);
+  }
+}
+
+export function boundLogin(provider: string, connectionId: unknown): connectionId is string {
+  if (connectionId === undefined || (provider !== "claude" && provider !== "codex")) return false;
+  if (typeof connectionId !== "string" || !connectionId.trim()) throw new OAuthBindingError();
+  return true;
+}
+
+function assertBinding(
+  existing: Record<string, any> | undefined,
+  provider: string,
+  tokenData: Record<string, any>,
+  connectionId: string
+) {
+  const email = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : "");
+  if (
+    !existing ||
+    existing.id !== connectionId ||
+    existing.provider !== provider ||
+    existing.authType !== "oauth" ||
+    !email(existing.email) ||
+    email(existing.email) !== email(tokenData.email)
+  )
+    throw new OAuthBindingError();
+  const before = existing.providerSpecificData;
+  const after = tokenData.providerSpecificData;
+  const same = (key: string) =>
+    typeof before?.[key] === "string" &&
+    before[key].trim().length > 0 &&
+    before[key] === after?.[key];
+  if (provider === "codex") {
+    if (
+      !isSameCodexAccount(before, after) ||
+      ((before?.workspaceId || after?.workspaceId) && !same("workspaceId")) ||
+      ((before?.chatgptUserId || !before?.workspaceId) && !same("chatgptUserId"))
+    ) {
+      throw new OAuthBindingError();
+    }
+  } else if (
+    (before?.accountUUID && !same("accountUUID")) ||
+    (before?.organizationUUID && !same("organizationUUID"))
+  )
+    throw new OAuthBindingError();
+}
+
+// Never fall back to create or email deduplication on a targeted reauthentication.
+export async function renewBoundLogin(
+  provider: string,
+  tokenData: Record<string, any>,
+  connectionId: string,
+  expiresAt: string | null
+) {
+  if (!boundLogin(provider, connectionId)) throw new OAuthBindingError();
+  const { accessToken, refreshToken, idToken, scope } = tokenData;
+  const providerSpecificData = { ...tokenData.providerSpecificData };
+  const connection = await updateProviderConnection(
+    connectionId,
+    {
+      accessToken,
+      ...(refreshToken && { refreshToken }),
+      ...(idToken && { idToken }),
+      ...(scope && { scope }),
+      providerSpecificData,
+      expiresAt,
+      tokenExpiresAt: expiresAt,
+      testStatus: "active",
+      isActive: true,
+      lastError: null,
+      lastErrorAt: null,
+      errorCode: null,
+      lastErrorType: null,
+      lastErrorSource: null,
+    },
+    (current) => {
+      assertBinding(current, provider, tokenData, connectionId);
+      const previous = current.providerSpecificData as Record<string, unknown> | undefined;
+      if (previous) Object.assign(providerSpecificData, { ...previous, ...providerSpecificData });
+      // A successful login resets failed refresh attempts, not upstream quota limits.
+      delete providerSpecificData.refreshCircuit;
+      if (provider === "claude" && previous?.cliUserID)
+        providerSpecificData.cliUserID = previous.cliUserID;
+    }
+  );
+  if (!connection) throw new OAuthBindingError();
+  return connection;
+}
+
 /**
  * Find the existing OAuth connection (if any) that an incoming token payload
  * should be merged into, shared by every OAuth-completion call site
@@ -66,6 +158,11 @@ export function findExistingOAuthConnectionMatch(
   tokenData: Record<string, any>,
   connectionId?: string
 ): Record<string, any> | undefined {
+  if (boundLogin(provider, connectionId)) {
+    const target = existing.find((c) => c.id === connectionId);
+    assertBinding(target, provider, tokenData, connectionId);
+    return target;
+  }
   return existing.find((c) => {
     if (c.id && safeEqual(connectionId, c.id)) return true;
     // Email dedup only when the payload actually carries an email. Without this
@@ -155,7 +252,9 @@ export async function persistOAuthConnection(
   // top-level email. Some providers (e.g. GitHub Copilot) keep identity under
   // providerSpecificData, so gating dedup on tokenData.email alone created a
   // duplicate connection on every refresh (#8059).
-  if (connectionId || tokenData.email) {
+  if (boundLogin(provider, connectionId)) {
+    connection = await renewBoundLogin(provider, tokenData, connectionId, expiresAt);
+  } else if (connectionId || tokenData.email) {
     const existing = await getProviderConnections({ provider });
     const match = findExistingOAuthConnectionMatch(existing, provider, tokenData, connectionId);
     const matchId = typeof match?.id === "string" ? match.id : null;

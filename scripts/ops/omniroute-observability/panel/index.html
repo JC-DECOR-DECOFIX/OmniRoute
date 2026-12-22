@@ -99,7 +99,10 @@
   .mini-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
   .mini-body .seg { grid-template-columns: repeat(2,1fr); }
   #mini .btn { min-height: 32px; justify-content: center; text-decoration: none; box-sizing: border-box; }
-  .identity { min-width: 0; padding: 4px 0; }
+  #mini .primary { color: white; background: #225ec5; border: 0; }
+  #mini ol { margin: 0; padding-left: 20px; }
+  #mini li { margin-bottom: 6px; }
+  .identity { flex: 1 1 130px; min-width: 0; padding: 4px 0; }
   #mini .faint,.identity div + div { font-size: 12px; }
   .note { padding: 11px; border-radius: 9px; background: color-mix(in srgb,#f59e0b 12%,transparent); }
   .note.good { background: color-mix(in srgb,#16a875 13%,transparent); }
@@ -677,7 +680,7 @@
   }
 
   // The paired observer's clock is authoritative. A new local write is not a new reading.
-  let provider = "Claude", checking = null, notice = "", noticeAt = 0;
+  let provider = "Claude", selected = null, confirmed = null, checking = null, notice = "", noticeAt = 0;
   const health = MINI_CLIENT ? happy.kv.track("omni-route/mini-16-health") : null;
   function tunnelReady() {
     const link = health?.value;
@@ -694,14 +697,19 @@
         return date && Date.now() - date <= LIVE_MS && date - Date.now() <= CLOCK_SKEW_MS;
       });
   }
+  function canReconnect() {
+    const h = health?.value;
+    return tunnelReady() && h.generatedAt === report?.generatedAt && str(h.challenge) &&
+      location.protocol === "happy-artifact:" && location.hostname === h.site && !h.site.includes(".");
+  }
   function drawMini() {
     const box = $("mini"), fresh = live(), ok = fresh && tunnelReady();
 
     const content = el("div", "mini-body");
     const row = (a,b) => { const node = el("div","mini-row"); node.append(a,b); return node; };
     const hint = text => el("span","faint",text);
-    const button = (title, action) => {
-      const b = el("button", "btn",title);
+    const button = (title, action, primary = false) => {
+      const b = el("button", primary ? "btn primary" : "btn",title);
       b.type = "button";
       b.onclick = () => { action(); draw(); };
       return b;
@@ -715,16 +723,16 @@
     if (checking && fresh && stamp > checking.after) {
       checking = null;
       noticeAt = stamp;
-      notice = "Contas verificadas no mini";
+      notice = selected ? "O mini ainda não confirmou o login." : "Contas verificadas no mini";
     } else if (checking && now - checking.at > 90000) {
       checking = null;
       noticeAt = stamp;
       notice = "Sem nova leitura. Tente novamente.";
     }
-    const verify = () => { checking = { at: Date.now(), after: stamp }; notice = ""; };
-    const check = button(checking ? "Verificando…" : "Verificar contas", verify);
+    const verify = () => { confirmed = null; checking = { at: Date.now(), after: stamp }; notice = ""; };
+    const check = button(checking ? "Verificando…" : selected ? "Verificar no mini" : "Verificar contas", verify);
     check.disabled = !!checking;
-    const cancel = () => { checking = null; notice = ""; };
+    const cancel = () => { confirmed = null; selected = null; checking = null; notice = ""; };
     const status = el("span");
     badge(status, ok ? "● Conectado" : fresh ? "Sem túnel" : report ? "Desatualizado" : "Sem resposta", ok ? "ok" : "warn");
     const top = el("div","mini-top");
@@ -738,10 +746,73 @@
       (provider === "Codex" || (accounts.length === report.pool.authorized.length &&
         accounts.every(a => report.pool.authorized.includes(a.shortId))));
     const active = a => a.login === null && a.testStatus === "active" && a.state === "active";
-    $("history").hidden = !fresh || provider !== "Claude";
+    const account = selected && accounts.find(a => a.connectionId === selected.id);
+    const same = unique && account && account.email === selected.email &&
+      !accounts.some(b => b !== account && b.email.trim().toLowerCase() === account.email.trim().toLowerCase());
+    if (selected?.started && now - selected.started > 600000) {
+      cancel();
+      noticeAt = stamp;
+      notice = "O prazo para confirmar terminou. Confira a lista.";
+    }
+    const open = () => {
+      const b = button("Abrir OmniRoute",() => {
+        if (!b.isConnected || !live() || !canReconnect() || !same || !loginMissing(account)) return;
+        const request = health.value.challenge;
+        selected.since = stamp;
+        selected.started = Date.now();
+        selected.request = request;
+        selected.opened = false;
+        checking = null;
+        notice = "";
+        happy.kv.set("omni-route/mini-16-open", { challenge:request, provider, id:selected.id }).catch(() => {
+          if (selected?.request !== request) return;
+          selected.started = null;
+          noticeAt = stamp;
+          notice = "Não foi possível abrir. Tente novamente.";
+          draw();
+        });
+      },true);
+      b.disabled = !canReconnect() || (selected.started && now - selected.started < 30000);
+      return b;
+    };
+    if (ok && health.value.generatedAt === report.generatedAt && same && selected?.started && stamp > selected.since && active(account)) {
+      cancel();
+      confirmed = { id:account.connectionId, email:account.email, stamp };
+    }
+    $("history").hidden = !fresh || !!selected || provider !== "Claude";
+
     if (!fresh) {
       message(report ? "Leitura desatualizada" : "Aguardando o mini", "O estado das contas fica oculto até o servidor responder.");
       content.append(row(hint(stamp ? "Última leitura · " + when(new Date(stamp)) : "Confira o pareamento"),check));
+      if (selected) content.append(button("Cancelar",cancel));
+    } else if (selected) {
+      content.append(hint(provider + " · Conta " + selected.number),el("strong",null,selected.email));
+      if (!ok) message("Túnel indisponível", "Confira a conexão com o mini neste computador.");
+      else if (!same) {
+        selected.started = null;
+        message("A conta não confere", "Confira o vínculo e o e-mail no OmniRoute antes de continuar.");
+      }
+      else if (selected.started) {
+        if (health.value.opened === selected.request) selected.opened = true;
+        if (!selected.opened) message("Aguardando confirmação", now - selected.started < 30000 ?
+          "O navegador deste computador deve abrir em até 30 segundos." : "Se o navegador não abriu, tente novamente.");
+        else message("Aguardando confirmação", "Conclua o login no navegador deste computador. O mini precisa confirmar a mesma conta.");
+        content.append(check);
+        if (loginMissing(account)) content.append(open());
+      } else if (loginMissing(account)) {
+        content.append(el("strong",null,"Entrar neste computador"));
+        const steps = el("ol");
+        steps.append(el("li",null,"Se o OmniRoute pedir, entre no painel do mini pelo navegador local."),
+          el("li",null,"Confira o e-mail acima. Escolha “Reautenticar esta conexão” nessa conta e autorize no site " + (provider === "Claude" ? "da Anthropic." : "da OpenAI.")),
+          el("li",null,provider === "Claude" ? "Se receber um código, conclua na janela de autenticação do OmniRoute." : "Se o retorno local não abrir, copie o endereço de retorno e use a entrada manual na janela do OmniRoute."),
+          el("li",null,"Volte aqui para verificar."));
+        content.append(steps,open());
+        if (!canReconnect()) content.append(hint("Aguardando a proteção de identidade no mini."));
+      } else message("O estado mudou", "Volte à lista e confira a conta.");
+      content.append(button("Cancelar",() => {
+        if (selected?.request && !selected.opened) happy.kv.set("omni-route/mini-16-open", {cancel:true}).catch(()=>{});
+        cancel();
+      }));
     } else {
       const tabs = el("div","seg");
       for (const name of ["Claude","Codex"]) {
@@ -762,15 +833,24 @@
         else message("Verifique o estado das contas","Uma pausa ou limite de uso não exige novo login.");
         content.append(row(el("strong",null,"Contas"),hint(count + " de " + accounts.length + " ativas")));
         accounts.forEach((a, i) => {
-          const repeated = accounts.some(b => b !== a && b.email.toLowerCase() === a.email.toLowerCase());
+          const repeated = accounts.some(b => b !== a && b.email.trim().toLowerCase() === a.email.trim().toLowerCase());
           const label = el("div","identity");
           label.append(el("div",null,repeated ? (i + 1) + " · " + a.email : a.email), el("div",active(a) ? "good-text" : "attention",loginMissing(a) ? "Login vencido" : active(a) ? "Ativa" : "Verificar no OmniRoute"));
-          content.append(label);
+          const start = button("Reconectar",() => {
+            if (!live() || !canReconnect()) return;
+            cancel();
+            selected = { id:a.connectionId, email:a.email, number:i+1 };
+          },true);
+          start.setAttribute("aria-label","Reconectar " + a.email);
+          content.append(row(label,!repeated && loginMissing(a) && ok && canReconnect() ? start : el("span")));
         });
       }
       content.append(row(hint("Leitura do mini · " + hms(new Date(stamp))),check));
     }
     if ((!fresh && notice === "Contas verificadas no mini") || noticeAt !== stamp) notice = "";
+    if (confirmed && (!ok || !unique || stamp !== confirmed.stamp ||
+        !accounts.some(a => a.connectionId === confirmed.id && a.email === confirmed.email && active(a)))) confirmed = null;
+    if (confirmed) content.append(el("strong",null,"Conta reconectada · " + confirmed.email));
     if (notice) content.append(el("strong",null,notice));
     const focused = document.activeElement;
     const restore = box.contains(focused) && (focused.getAttribute("aria-label") || focused.textContent);
