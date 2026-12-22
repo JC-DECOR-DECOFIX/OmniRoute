@@ -550,3 +550,35 @@ rm -r ~/.omniroute/observability
 ```
 
 The gateway is untouched either way.
+
+## JCDcode on paired Macs
+
+The sole gateway and observer are on jc-apps-01. The client needs the existing Happy
+connection named `mini-16` and the JC loopback tunnel to mac-mini. It opens no sockets
+for listening. A matching SSH command, forwarding and configured host are prerequisites
+for marking the tunnel available. Use only on the Mac running that local Happy daemon,
+never through a phone or another machine viewing its artifacts.
+
+From the merged revision, copy the observability directory (including panel) to a private
+versioned directory on the requesting Mac. Set PANEL to the absolute path of an owner-only
+JSON file (mode 0600) with `artifactId` (local HTML panel), `sourceId` (paired mini HTML
+panel), and `miniAddress` (the trusted mini's tailnet IPv4 address). Preview before updating, and verify that the current version belongs to
+this panel. The previous HTML remains in the Happy version history.
+
+```bash
+node mini-client.mjs --preview "$PANEL"
+node mini-client.mjs --once "$PANEL"
+node mini-client.mjs --publish "$PANEL"
+node mini-client.mjs --run "$PANEL"
+```
+
+Run the last command under the logged-in user's LaunchAgent with absolute paths, RunAtLoad
+and KeepAlive. Do not install server.mjs as a service on a client. The client only reads the
+paired observer report and writes the local panel key `omni-route/mini-16` when the reading changes.
+The separate `omni-route/mini-16-health` heartbeat expires after 30 seconds. Checks await a strictly newer observation (up to 90 seconds). They
+never trigger a provider quota sync. Reports older than 150 seconds cannot imply a login
+failure. Codex accounts require a restricted active terminal grant covering the entire configured
+Claude pool. An older publisher without that field offers no Codex login.
+This version reads account status only and has no link to the dashboard. To roll back,
+unload only the client agent and republish the previous panel HTML. No changes to
+credentials or the gateway are needed.

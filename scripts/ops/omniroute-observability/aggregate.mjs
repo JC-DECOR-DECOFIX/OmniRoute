@@ -551,6 +551,34 @@ function terminalEpisodes(db, now) {
     });
 }
 
+// Publish only accounts explicitly covered by the terminal grants. Older schemas
+// and unavailable grants cannot establish the set of authorized connections.
+function codexAccounts(db, now, extra, authorized) {
+  try {
+    if (!authorized.size) return [];
+    const grants = terminalGrants(db, now).filter((grant) =>
+      [...authorized].every((id) => grant.has(id))
+    );
+    return db
+      .prepare(
+        `SELECT id, email, is_active, test_status, rate_limited_until${extra}
+       FROM provider_connections WHERE provider = 'codex' ORDER BY priority, id`
+      )
+      .all()
+      .filter((row) => matching(row.id, ID_RE) && grants.some((grant) => grant.has(row.id)))
+      .map((row) => ({
+        connectionId: row.id,
+        email: matching(row.email, EMAIL_RE),
+        authorized: true,
+        state: accountState(row, now).state,
+        testStatus: matching(row.test_status, ERROR_TYPE_RE),
+        login: loginState(row),
+      }));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The last rung of the fallback chain: Codex's GPT-6.2 Sol, which serves a Claude request only
  * through a restricted key that grants it. The account shown is the one that served the latest
@@ -692,6 +720,7 @@ export function buildUsageReport(db, { now = Date.now(), authorized = [], gatewa
       }
     : null;
 
+  const covered = codexAccounts(db, now, extra, authorizedSet);
   const history = switches(db, now, emailOf);
   const policy = readRoutingPolicy(db, PROVIDER);
   const pins = readSessionPins(db, PROVIDER, now);
@@ -724,6 +753,7 @@ export function buildUsageReport(db, { now = Date.now(), authorized = [], gatewa
     failoverEvents: readFailoverEvents(db, PROVIDER),
     sessions: readSessions(db, PROVIDER, now, pins, emailOf),
     terminal: terminalStatus(db, now, served),
+    ...(covered?.length ? { codexAccounts: covered } : {}),
     thresholds: { quotaFreshMs: QUOTA_FRESH_MS, inUseWindowMs: IN_USE_WINDOW_MS },
   };
 }
