@@ -79,7 +79,7 @@ function panel(t, first, client = true) {
     button.addEventListener("click", (e) => e.preventDefault());
     button.click();
   };
-  return { root, send, click };
+  return { root, send, click, health };
 }
 test("old reports cannot show an outage as a login failure, even on a new KV write", (t) => {
   const { root, send } = panel(t, sample(-300000));
@@ -163,7 +163,7 @@ test("mirror has fixed read source, local-only writes, no timestamp rebasing or 
     writes.push(value);
   });
   await assert.rejects(failed(), /offline/);
-  assert.deepEqual(writes.at(-1), { tunnel: false });
+  assert.deepEqual(writes.at(-1), { tunnel: false, sourceOffline: true });
   assert.throws(() => createMirror({ ...config, sourceId: "../x" }));
   assert.throws(() => createMirror({ ...config, sourceId: id }));
   assert.equal(
@@ -176,4 +176,60 @@ test("unpaired addresses and arbitrary peer paths cannot become endpoints", () =
   for (const miniAddress of ["127.0.0.1", "100.128.0.1", "100.64.0.300", "100.63.0.1"]) {
     assert.throws(() => createMirror({ ...config, miniAddress }));
   }
+});
+
+test("the Claude warning is shown once even with incomplete account bindings and tab changes", (t) => {
+  for (const kind of ["id", "email", "duplicate", "complete"]) {
+    const r = sample();
+    r.pool.authorized.push("two");
+    r.accounts.push({
+      ...r.accounts[0],
+      connectionId: "two",
+      shortId: "two",
+      login: null,
+      email: "other@example.com",
+    });
+    if (kind === "id") r.pool.authorized.push("absent");
+    if (kind === "email") r.accounts[1].email = null;
+    if (kind === "duplicate") r.accounts[1].email = r.accounts[0].email;
+    const { root, click, send } = panel(t, r);
+    const alert = root.ownerDocument.getElementById("login-alert");
+    const history = root.ownerDocument.getElementById("history");
+    for (let i = 0; i < 2; i++) {
+      assert.equal(history.hidden, false);
+      assert.equal(alert.hidden, kind === "complete");
+      if (kind !== "complete") {
+        assert.match(root.textContent, /Verifique os vínculos/);
+        assert.match(alert.textContent, /1 conta Claude sem login/);
+      }
+      assert.equal(root.textContent.includes("Uma conta precisa de login"), kind === "complete");
+      assert.doesNotMatch(root.textContent, /Nenhum login vencido/);
+      click("Codex");
+      assert.equal(history.hidden, true);
+      click("Claude");
+    }
+    send(sample(-300000));
+    assert.equal(history.hidden, true);
+    assert.doesNotMatch(root.textContent, /precisa de login|sem login/);
+  }
+});
+test("unavailable source hides accounts immediately and preserves verification timeout", (t) => {
+  const { root, health, click, send } = panel(t, sample());
+  click("Verificar contas");
+  health.value = { tunnel: false, sourceOffline: true };
+  health.draw();
+  assert.doesNotMatch(root.textContent, /Sem túnel|me@|Login vencido/);
+  root.ownerDocument.defaultView.Date.now = () => Date.now() + 92000;
+  health.draw();
+  assert.match(root.textContent, /Sem nova leitura/);
+  send(sample(90000));
+  assert.doesNotMatch(root.textContent, /Sem nova leitura/);
+});
+test("distinct Codex connections can use the same address in read mode", (t) => {
+  const r = sample();
+  r.codexAccounts = [r.accounts[0], { ...r.accounts[0], connectionId: "two" }];
+  const { root, click } = panel(t, r);
+  click("Codex");
+  assert.equal(root.querySelectorAll(".identity").length, 2);
+  assert.match(root.textContent, /2 · me@/);
 });

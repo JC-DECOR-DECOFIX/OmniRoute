@@ -97,7 +97,7 @@ export function createMirror(config, call = request, check = isMiniTunnel) {
         throw new Error("Invalid mini report");
       }
     } catch (error) {
-      await call(health, { tunnel: false });
+      await call(health, { tunnel: false, sourceOffline: true });
       throw error;
     }
     // Keep the original observer timestamps even after a reconnect or restart.

@@ -688,7 +688,7 @@
   function live() {
     const obs = report?.observer;
     return (happy.status === "online" || happy.status === "syncing") &&
-      obs?.status === "fresh" && obs.lastError === null &&
+      health?.value?.sourceOffline !== true && obs?.status === "fresh" && obs.lastError === null &&
       [report.generatedAt, obs.servedAt, obs.lastSuccessAt].every((stamp) => {
         const date = time(stamp);
         return date && Date.now() - date <= LIVE_MS && date - Date.now() <= CLOCK_SKEW_MS;
@@ -703,7 +703,7 @@
     const button = (title, action) => {
       const b = el("button", "btn",title);
       b.type = "button";
-      b.onclick = () => { action(); drawMini(); };
+      b.onclick = () => { action(); draw(); };
       return b;
     };
     const message = (title, text, good = false) => {
@@ -731,9 +731,10 @@
     top.append(row(el("strong",null,provider + " · Omni Route"),status),hint("Mac mini 16 GB · jc-apps-01"));
     const list = provider === "Claude" ? report?.accounts : report?.codexAccounts;
     const accounts = Array.isArray(list) ? list.filter(a => isObj(a) && a.authorized === true) : [];
+    let loginWarningShown = false;
     const unique = accounts.length && accounts.every(a => str(a.connectionId) && str(a.email)) &&
       new Set(accounts.map(a => a.connectionId)).size === accounts.length &&
-      new Set(accounts.map(a => a.email.toLowerCase())).size === accounts.length &&
+      (provider === "Codex" || new Set(accounts.map(a => a.email.toLowerCase())).size === accounts.length) &&
       (provider === "Codex" || (accounts.length === report.pool.authorized.length &&
         accounts.every(a => report.pool.authorized.includes(a.shortId))));
     const active = a => a.login === null && a.testStatus === "active" && a.state === "active";
@@ -755,29 +756,32 @@
       } else {
         const missing = accounts.filter(loginMissing).length, count = accounts.filter(active).length;
         const old = provider === "Claude" ? accounts.filter(a => quotaOf(a).stale).length : 0;
-        if (missing) message(missing === 1 ? "Uma conta precisa de login" : missing + " contas precisam de login","Entre em uma conta por vez.");
+        loginWarningShown = missing > 0;
+        if (loginWarningShown) message(missing === 1 ? "Uma conta precisa de login" : missing + " contas precisam de login","Entre em uma conta por vez.");
         else if (count === accounts.length) message("Nenhum login vencido",old ? "Há cotas sem leitura recente." : "O mini confirmou as contas.",true);
         else message("Verifique o estado das contas","Uma pausa ou limite de uso não exige novo login.");
         content.append(row(el("strong",null,"Contas"),hint(count + " de " + accounts.length + " ativas")));
-        accounts.forEach(a => {
+        accounts.forEach((a, i) => {
+          const repeated = accounts.some(b => b !== a && b.email.toLowerCase() === a.email.toLowerCase());
           const label = el("div","identity");
-          label.append(el("div",null,a.email), el("div",active(a) ? "good-text" : "attention",loginMissing(a) ? "Login vencido" : active(a) ? "Ativa" : "Verificar no OmniRoute"));
+          label.append(el("div",null,repeated ? (i + 1) + " · " + a.email : a.email), el("div",active(a) ? "good-text" : "attention",loginMissing(a) ? "Login vencido" : active(a) ? "Ativa" : "Verificar no OmniRoute"));
           content.append(label);
         });
       }
       content.append(row(hint("Leitura do mini · " + hms(new Date(stamp))),check));
     }
-    if (!ok || noticeAt !== stamp) notice = "";
+    if ((!fresh && notice === "Contas verificadas no mini") || noticeAt !== stamp) notice = "";
     if (notice) content.append(el("strong",null,notice));
     const focused = document.activeElement;
     const restore = box.contains(focused) && (focused.getAttribute("aria-label") || focused.textContent);
     box.replaceChildren(top,content,el("div","foot","O login fica no navegador. Nunca envie senha, código ou endereço de retorno no chat."));
     if (restore) Array.from(box.querySelectorAll("button,a")).find(b => (b.getAttribute("aria-label") || b.textContent) === restore)?.focus({preventScroll:true});
-    return fresh;
+    return { fresh, loginWarningShown };
   }
 
   function draw() {
-    if (MINI_CLIENT && !drawMini()) return;
+    const card = MINI_CLIENT ? drawMini() : null;
+    if (card && !card.fresh) return;
     if (!MINI_CLIENT) $("history").hidden = false;
     drawState();
     drawRefresh();
@@ -832,7 +836,7 @@
       if (order) row.append(el("span", order.out ? "ord out" : "ord", order.text));
       list.append(row);
     }
-    if (!MINI_CLIENT || (live() && !pool.some(loginMissing))) drawLoginAlert(r, pool, badges);
+    if (!card?.loginWarningShown || provider !== "Claude") drawLoginAlert(r, pool, badges);
     else $("login-alert").hidden = true;
     const term = terminalOf(r);
     if (term) {

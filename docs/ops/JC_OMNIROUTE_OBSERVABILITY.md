@@ -578,7 +578,7 @@ paired observer report and writes the local panel key `omni-route/mini-16` when 
 The separate `omni-route/mini-16-health` heartbeat expires after 30 seconds. Checks await a strictly newer observation (up to 90 seconds). They
 never trigger a provider quota sync. Reports older than 150 seconds cannot imply a login
 failure. Codex accounts require a restricted active terminal grant covering the entire configured
-Claude pool. An older publisher without that field offers no Codex login.
+Claude pool. An older publisher without that field does not list Codex accounts.
 This version reads account status only and has no link to the dashboard. To roll back,
 unload only the client agent and republish the previous panel HTML. No changes to
 credentials or the gateway are needed.
