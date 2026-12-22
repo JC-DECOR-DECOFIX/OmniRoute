@@ -52,8 +52,9 @@ function isSameCodexAccount(
 }
 
 export class OAuthBindingError extends Error {
+  static readonly publicMessage = "A conta não confere. Nenhuma conexão foi substituída.";
   constructor() {
-    super("A conta não confere. Nenhuma conexão foi substituída.");
+    super(OAuthBindingError.publicMessage);
   }
 }
 
@@ -126,11 +127,14 @@ export async function renewBoundLogin(
       lastErrorAt: null,
       errorCode: null,
       lastErrorType: null,
+      lastErrorSource: null,
     },
     (current) => {
       assertBinding(current, provider, tokenData, connectionId);
       const previous = current.providerSpecificData as Record<string, unknown> | undefined;
       if (previous) Object.assign(providerSpecificData, { ...previous, ...providerSpecificData });
+      // A successful login resets failed refresh attempts, not upstream quota limits.
+      delete providerSpecificData.refreshCircuit;
       if (provider === "claude" && previous?.cliUserID)
         providerSpecificData.cliUserID = previous.cliUserID;
     }

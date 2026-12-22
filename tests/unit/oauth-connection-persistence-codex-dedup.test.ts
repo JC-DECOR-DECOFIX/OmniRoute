@@ -134,7 +134,13 @@ test("targeted login preserves the selected OAuth connection and refuses account
       (await providersDb.getProviderConnections({ provider })).map((row) => row.id).sort();
     const originalIds = await ids();
     const read = async () => providersDb.getProviderConnectionById(id);
+    const refreshCircuit = { streak: 7, until: Date.now() + 14400000, lastFailAt: Date.now() };
+    await providersDb.updateProviderConnection(id, {
+      lastErrorSource: "oauth",
+      providerSpecificData: { ...identity, refreshCircuit, operatorSetting: "keep" },
+    });
     const before = await read();
+    assert.deepEqual(before?.providerSpecificData.refreshCircuit, refreshCircuit);
     for (const input of [
       { email: b.email, providerSpecificData: other },
       { email: undefined, providerSpecificData: identity },
@@ -183,7 +189,11 @@ test("targeted login preserves the selected OAuth connection and refuses account
     assert.equal(renewed.id, id);
     assert.equal(renewed.provider, provider);
     if (provider === "claude") assert.equal(renewed.providerSpecificData.cliUserID, "preserve");
-    assert.equal((await read())?.accessToken, "renewed");
+    const saved = await read();
+    assert.equal(saved?.accessToken, "renewed");
+    assert.equal(saved?.providerSpecificData.refreshCircuit, undefined);
+    assert.equal(saved?.providerSpecificData.operatorSetting, "keep");
+    assert.equal(saved?.lastErrorSource ?? null, null);
     assert.equal((await providersDb.getProviderConnectionById(b.id))?.accessToken, "independent");
     assert.deepEqual(await ids(), originalIds);
   }

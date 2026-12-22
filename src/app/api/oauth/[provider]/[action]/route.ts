@@ -816,7 +816,10 @@ export async function POST(
         });
       } catch (exchangeErr: any) {
         if (exchangeErr instanceof OAuthBindingError)
-          return NextResponse.json({ success: false, error: exchangeErr.message }, { status: 409 });
+          return NextResponse.json(
+            { success: false, error: OAuthBindingError.publicMessage },
+            { status: 409 }
+          );
         console.error("OAuth exchange error:", exchangeErr);
         return NextResponse.json(
           { success: false, error: "Internal server error" },
@@ -973,7 +976,10 @@ export async function POST(
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });
   } catch (error) {
     if (error instanceof OAuthBindingError)
-      return NextResponse.json({ success: false, error: error.message }, { status: 409 });
+      return NextResponse.json(
+        { success: false, error: OAuthBindingError.publicMessage },
+        { status: 409 }
+      );
     console.error("OAuth POST error:", error);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }

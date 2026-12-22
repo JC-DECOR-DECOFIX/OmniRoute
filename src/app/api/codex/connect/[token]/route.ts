@@ -97,7 +97,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
     // Release the claim so the visitor can retry within the link's lifetime.
     releaseDeviceFlowTicket(token);
     if (err instanceof OAuthBindingError)
-      return NextResponse.json({ success: false, error: err.message }, { status: 409 });
+      return NextResponse.json(
+        { success: false, error: OAuthBindingError.publicMessage },
+        { status: 409 }
+      );
     console.error("Codex public device-flow completion error:", err);
     return NextResponse.json(
       { success: false, error: sanitizeErrorMessage(err?.message) || "Failed to save connection" },
