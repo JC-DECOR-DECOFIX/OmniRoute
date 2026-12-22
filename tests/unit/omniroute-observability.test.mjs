@@ -2545,6 +2545,29 @@ function addTerminal(db, timestamp, status, requested = "claude/claude-opus-5-5"
 
 const terminalOf = (db, now = NOW) => buildUsageReport(db, { now }).terminal;
 
+test("only Codex accounts granted alongside the authorized pool are listed for login", (t) => {
+  const db = terminalFixture({ grant: false });
+  t.after(() => db.close());
+  const read = () => buildUsageReport(db, { now: NOW, authorized: [A, B, C] }).codexAccounts;
+  addKey(db, { allowed_connections: JSON.stringify([A, SOL]) });
+  addKey(db, { is_banned: 1 });
+  assert.equal(read(), undefined);
+  addKey(db);
+  assert.deepEqual(read(), [
+    {
+      connectionId: SOL,
+      email: "sol@example.com",
+      authorized: true,
+      state: "active",
+      testStatus: "active",
+      login: null,
+    },
+  ]);
+  db.prepare("UPDATE provider_connections SET test_status='expired' WHERE id=?").run(SOL);
+  assert.equal(read()[0].login.state, "missing");
+  assert.ok(!JSON.stringify(read()).includes(SECRET));
+});
+
 test("terminal: without a key table or a Codex account nothing is claimed", () => {
   assert.deepEqual(report().terminal, {
     model: "gpt-6.2-sol",

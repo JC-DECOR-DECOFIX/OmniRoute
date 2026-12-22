@@ -92,10 +92,26 @@
   .um .track { grid-column: 1 / 3; height: 4px; }
   .um .sub { grid-column: 1 / 3; font-size: 11px; line-height: 15px; color: var(--happy-faint); font-variant-numeric: tabular-nums; }
   .use-note { margin: 0; font-size: 11px; line-height: 16px; color: var(--happy-faint); }
+  [hidden] { display: none !important; }
+  #mini { font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+  .mini-top, .mini-body { display: grid; gap: 10px; padding: 12px; grid-template-columns: minmax(0,1fr); }
+  .mini-top { gap: 3px; border-bottom: 1px solid var(--happy-border); }
+  .mini-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+  .mini-body .seg { grid-template-columns: repeat(2,1fr); }
+  #mini .btn { min-height: 32px; justify-content: center; text-decoration: none; box-sizing: border-box; }
+  .identity { min-width: 0; padding: 4px 0; }
+  #mini .faint,.identity div + div { font-size: 12px; }
+  .note { padding: 11px; border-radius: 9px; background: color-mix(in srgb,#f59e0b 12%,transparent); }
+  .note.good { background: color-mix(in srgb,#16a875 13%,transparent); }
+  .good-text { color: light-dark(#087750,#5ddfae); }
+  .attention { color: light-dark(#a54207,#ffb376); }
 </style>
 </head>
 <body>
 <div class="panel" aria-label="Painel Claude · Omni Route">
+  <div id="mini" hidden></div>
+  <div id="history" hidden>
+  <div id="publisher">
   <div class="p-head">
     <span class="p-title">Claude · Omni Route</span>
     <span class="badge" id="state">Consultando…</span>
@@ -108,6 +124,7 @@
     <span class="rf-msg" id="rf-msg" role="status" aria-live="polite"></span>
   </div>
 
+  </div>
   <div class="sec">
     <div class="alert" id="login-alert" role="alert" hidden><strong id="login-alert-t"></strong><p id="login-alert-p"></p></div>
     <div class="sec-h">Conta da última requisição <span class="r mono" id="cur-at"></span></div>
@@ -168,13 +185,15 @@
   </div>
 
   <div class="foot">
-    Fonte: Omni Route (registros por requisição) · cota de assinatura lida pelo Omni Route em api.anthropic.com/api/oauth/usage, não consumo de API · <span id="foot-sel" hidden>ordem de escolha decidida pelo Omni Route a cada sessão nova · </span><span id="foot-use" hidden>consumo em R$: tokens do Omni Route × preço de lista da Anthropic e da OpenAI × PTAX de venda do Banco Central do dia · </span>o painel redesenha a cada 15 s · Atualizar relê a cota na hora (no máximo 1 vez a cada <span id="rf-min">2 min</span>)
+    Fonte: Omni Route (registros por requisição) · cota de assinatura lida pelo Omni Route em api.anthropic.com/api/oauth/usage, não consumo de API · <span id="foot-sel" hidden>ordem de escolha decidida pelo Omni Route a cada sessão nova · </span><span id="foot-use" hidden>consumo em R$: tokens do Omni Route × preço de lista da Anthropic e da OpenAI × PTAX de venda do Banco Central do dia · </span>o painel redesenha a cada 15 s <span id="quota-help">· Atualizar relê a cota na hora (no máximo 1 vez a cada <span id="rf-min">2 min</span>)</span>
+  </div>
   </div>
 </div>
 
 <script>
 (() => {
-  const KEY = "omni-route/usage";
+  const MINI_CLIENT = false;
+  const KEY = MINI_CLIENT ? "omni-route/mini-16" : "omni-route/usage";
   // The publisher writes at least once a minute; older than this, the service has stopped.
   const LIVE_MS = 150000;
   const MAX_SWITCHES = 6;
@@ -657,7 +676,113 @@
     }
   }
 
+  // The paired observer's clock is authoritative. A new local write is not a new reading.
+  let provider = "Claude", checking = null, notice = "", noticeAt = 0;
+  const health = MINI_CLIENT ? happy.kv.track("omni-route/mini-16-health") : null;
+  function tunnelReady() {
+    const link = health?.value;
+    const age = Date.now() - link?.checkedAt;
+    return health?.loaded && health.exists && link?.tunnel === true &&
+      Number.isSafeInteger(link.checkedAt) && age >= 0 && age < 30000;
+  }
+  function live() {
+    const obs = report?.observer;
+    return (happy.status === "online" || happy.status === "syncing") &&
+      health?.value?.sourceOffline !== true && obs?.status === "fresh" && obs.lastError === null &&
+      [report.generatedAt, obs.servedAt, obs.lastSuccessAt].every((stamp) => {
+        const date = time(stamp);
+        return date && Date.now() - date <= LIVE_MS && date - Date.now() <= CLOCK_SKEW_MS;
+      });
+  }
+  function drawMini() {
+    const box = $("mini"), fresh = live(), ok = fresh && tunnelReady();
+
+    const content = el("div", "mini-body");
+    const row = (a,b) => { const node = el("div","mini-row"); node.append(a,b); return node; };
+    const hint = text => el("span","faint",text);
+    const button = (title, action) => {
+      const b = el("button", "btn",title);
+      b.type = "button";
+      b.onclick = () => { action(); draw(); };
+      return b;
+    };
+    const message = (title, text, good = false) => {
+      const node = el("div", good ? "note good" : "note");
+      node.append(el("strong",null,title),el("div",null,text));
+      content.append(node);
+    };
+    const now = Date.now(), stamp = time(report?.generatedAt)?.getTime() || 0;
+    if (checking && fresh && stamp > checking.after) {
+      checking = null;
+      noticeAt = stamp;
+      notice = "Contas verificadas no mini";
+    } else if (checking && now - checking.at > 90000) {
+      checking = null;
+      noticeAt = stamp;
+      notice = "Sem nova leitura. Tente novamente.";
+    }
+    const verify = () => { checking = { at: Date.now(), after: stamp }; notice = ""; };
+    const check = button(checking ? "Verificando…" : "Verificar contas", verify);
+    check.disabled = !!checking;
+    const cancel = () => { checking = null; notice = ""; };
+    const status = el("span");
+    badge(status, ok ? "● Conectado" : fresh ? "Sem túnel" : report ? "Desatualizado" : "Sem resposta", ok ? "ok" : "warn");
+    const top = el("div","mini-top");
+    top.append(row(el("strong",null,provider + " · Omni Route"),status),hint("Mac mini 16 GB · jc-apps-01"));
+    const list = provider === "Claude" ? report?.accounts : report?.codexAccounts;
+    const accounts = Array.isArray(list) ? list.filter(a => isObj(a) && a.authorized === true) : [];
+    let loginWarningShown = false;
+    const unique = accounts.length && accounts.every(a => str(a.connectionId) && str(a.email)) &&
+      new Set(accounts.map(a => a.connectionId)).size === accounts.length &&
+      (provider === "Codex" || new Set(accounts.map(a => a.email.toLowerCase())).size === accounts.length) &&
+      (provider === "Codex" || (accounts.length === report.pool.authorized.length &&
+        accounts.every(a => report.pool.authorized.includes(a.shortId))));
+    const active = a => a.login === null && a.testStatus === "active" && a.state === "active";
+    $("history").hidden = !fresh || provider !== "Claude";
+    if (!fresh) {
+      message(report ? "Leitura desatualizada" : "Aguardando o mini", "O estado das contas fica oculto até o servidor responder.");
+      content.append(row(hint(stamp ? "Última leitura · " + when(new Date(stamp)) : "Confira o pareamento"),check));
+    } else {
+      const tabs = el("div","seg");
+      for (const name of ["Claude","Codex"]) {
+        const tab = button(name,() => { cancel(); provider = name; });
+        tab.setAttribute("aria-pressed",String(provider === name));
+        tabs.append(tab);
+      }
+      content.append(row(hint("Provedor"),tabs));
+      if (!ok) message("Túnel indisponível", "As contas podem ser consultadas. Para entrar, reconecte o túnel do mini.");
+      if (!unique) {
+        message("Verifique os vínculos", "O mini ainda não confirmou a lista de contas " + provider + ".");
+      } else {
+        const missing = accounts.filter(loginMissing).length, count = accounts.filter(active).length;
+        const old = provider === "Claude" ? accounts.filter(a => quotaOf(a).stale).length : 0;
+        loginWarningShown = missing > 0;
+        if (loginWarningShown) message(missing === 1 ? "Uma conta precisa de login" : missing + " contas precisam de login","Entre em uma conta por vez.");
+        else if (count === accounts.length) message("Nenhum login vencido",old ? "Há cotas sem leitura recente." : "O mini confirmou as contas.",true);
+        else message("Verifique o estado das contas","Uma pausa ou limite de uso não exige novo login.");
+        content.append(row(el("strong",null,"Contas"),hint(count + " de " + accounts.length + " ativas")));
+        accounts.forEach((a, i) => {
+          const repeated = accounts.some(b => b !== a && b.email.toLowerCase() === a.email.toLowerCase());
+          const label = el("div","identity");
+          label.append(el("div",null,repeated ? (i + 1) + " · " + a.email : a.email), el("div",active(a) ? "good-text" : "attention",loginMissing(a) ? "Login vencido" : active(a) ? "Ativa" : "Verificar no OmniRoute"));
+          content.append(label);
+        });
+      }
+      content.append(row(hint("Leitura do mini · " + hms(new Date(stamp))),check));
+    }
+    if ((!fresh && notice === "Contas verificadas no mini") || noticeAt !== stamp) notice = "";
+    if (notice) content.append(el("strong",null,notice));
+    const focused = document.activeElement;
+    const restore = box.contains(focused) && (focused.getAttribute("aria-label") || focused.textContent);
+    box.replaceChildren(top,content,el("div","foot","O login fica no navegador. Nunca envie senha, código ou endereço de retorno no chat."));
+    if (restore) Array.from(box.querySelectorAll("button,a")).find(b => (b.getAttribute("aria-label") || b.textContent) === restore)?.focus({preventScroll:true});
+    return { fresh, loginWarningShown };
+  }
+
   function draw() {
+    const card = MINI_CLIENT ? drawMini() : null;
+    if (card && !card.fresh) return;
+    if (!MINI_CLIENT) $("history").hidden = false;
     drawState();
     drawRefresh();
     if (!report || str(report.observer.status) === "unavailable") { drawUnavailable(); return; }
@@ -711,7 +836,8 @@
       if (order) row.append(el("span", order.out ? "ord out" : "ord", order.text));
       list.append(row);
     }
-    drawLoginAlert(r, pool, badges);
+    if (!card?.loginWarningShown || provider !== "Claude") drawLoginAlert(r, pool, badges);
+    else $("login-alert").hidden = true;
     const term = terminalOf(r);
     if (term) {
       list.append(el("div", "sep"));
@@ -906,6 +1032,7 @@
   }
 
   function drawRefresh() {
+    if (MINI_CLIENT) return;
     const btn = $("rf-btn"), label = $("rf-label"), msg = $("rf-msg");
     const rf = report ? refreshOf(report) : null;
     const online = happy.status === "online" || happy.status === "syncing";
@@ -1009,13 +1136,18 @@
     if (report && isObj(report.consumption)) drawConsumption(report);
   });
 
+  $("mini").hidden = !MINI_CLIENT;
+  $("publisher").hidden = MINI_CLIENT;
+  $("quota-help").hidden = MINI_CLIENT;
   const view = happy.kv.track(KEY);
   // The first report this page reads is the one found in the store; later ones are live.
   let reportSeen = false;
   view.subscribe(() => {
     if (!view.loaded) return;
-    if (view.exists && valid(view.value)) {
-      report = view.value;
+    const value = MINI_CLIENT ? view.value?.report : view.value;
+
+    if (view.exists && valid(value)) {
+      report = value;
       updatedAt = typeof view.updatedAt === "number" ? view.updatedAt : null;
       noteReport(report, updatedAt, reportSeen);
       reportSeen = true;
@@ -1027,9 +1159,13 @@
     }
     draw();
   });
-  happy.onStatus(() => { drawState(); drawRefresh(); });
+  health?.subscribe(draw);
+  happy.onStatus(draw);
   // Waiting states and their timeouts change by the second.
-  setInterval(drawRefresh, 1000);
+  setInterval(() => {
+    if (!MINI_CLIENT) drawRefresh();
+    else if ((!live() && $("mini").querySelector(".identity,.b-ok")) || (!tunnelReady() && $("mini").querySelector(".b-ok"))) drawMini();
+  }, 1000);
   // Redraw everything, so a window whose reset passes during a silence stops showing its number.
   setInterval(draw, 15000);
   draw();
