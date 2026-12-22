@@ -373,7 +373,7 @@ test("only the fixed provider dashboard can be opened, once, through a verified 
     const ok = await protectedGateway(async (url, options) => {
       assert.equal(url, "http://127.0.0.1:20128/api/health/ping");
       assert.equal(options.redirect, "error");
-      return { status, headers: { get: () => policy } };
+      return { status, headers: { get: (name) => (name === "x-jc-reauth" ? policy : null) } };
     });
     assert.equal(ok, status === 200 && !!policy);
   }

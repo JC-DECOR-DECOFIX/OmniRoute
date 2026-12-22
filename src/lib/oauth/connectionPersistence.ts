@@ -130,6 +130,7 @@ export async function renewBoundLogin(
     (current) => {
       assertBinding(current, provider, tokenData, connectionId);
       const previous = current.providerSpecificData as Record<string, unknown> | undefined;
+      if (previous) Object.assign(providerSpecificData, { ...previous, ...providerSpecificData });
       if (provider === "claude" && previous?.cliUserID)
         providerSpecificData.cliUserID = previous.cliUserID;
     }
