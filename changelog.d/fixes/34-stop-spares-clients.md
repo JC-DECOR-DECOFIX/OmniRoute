@@ -1,0 +1,1 @@
+- **fix(cli):** without a PID file, `omniroute stop` no longer terminates the clients connected to the port, only the process listening on it ([#34](https://github.com/JC-DECOR-DECOFIX/OmniRoute/pull/34)).
