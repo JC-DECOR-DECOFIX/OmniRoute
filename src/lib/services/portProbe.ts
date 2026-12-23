@@ -134,7 +134,7 @@ export async function probeBeforeSpawn(healthUrl: string, port: number): Promise
   return { healthy, portInUse };
 }
 
-/** `lsof -ti :PORT` prints one pid per line and nothing else. */
+/** `lsof -t` prints one pid per line and nothing else. */
 export function parseLsofPid(stdout: string): number | null {
   const firstLine = stdout
     .split("\n")
@@ -236,7 +236,12 @@ const PID_PROBES: ReadonlyArray<{
   args: (port: number) => string[];
   parse: (stdout: string, port: number) => number | null;
 }> = [
-  { command: "lsof", args: (port) => ["-ti", `:${port}`], parse: (stdout) => parseLsofPid(stdout) },
+  {
+    command: "lsof",
+    // Without the LISTEN filter lsof also prints the port's clients, and the first pid may be one.
+    args: (port) => ["-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"],
+    parse: (stdout) => parseLsofPid(stdout),
+  },
   {
     command: "ss",
     args: (port) => ["-tlnp", `sport = :${port}`],

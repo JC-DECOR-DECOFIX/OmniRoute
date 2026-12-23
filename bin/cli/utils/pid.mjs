@@ -113,7 +113,7 @@ async function pollHealthOnce(port) {
   }
 }
 
-async function isPortListening(port) {
+export async function isPortListening(port) {
   const net = await import("node:net");
   return new Promise((resolve) => {
     const socket = net.connect({ host: "127.0.0.1", port, timeout: 1000 });

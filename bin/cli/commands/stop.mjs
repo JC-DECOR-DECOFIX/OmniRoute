@@ -6,6 +6,7 @@ import {
   cleanupPidFile,
   killAllSubprocesses,
   sleep,
+  isPortListening,
 } from "../utils/pid.mjs";
 import { t } from "../i18n.mjs";
 import { stopProcessGracefully } from "../../../src/shared/platform/windowsProcess.ts";
@@ -22,7 +23,7 @@ export function registerStop(program) {
     });
 }
 
-export async function runStopCommand(opts = {}) {
+export async function runStopCommand(opts = {}, deps = {}) {
   const pid = readPidFile("server");
   // #9455: when the server was started with a supervisor (the default), killing only
   // the child lets the supervisor respawn it immediately. The supervisor's PID is
@@ -73,17 +74,17 @@ export async function runStopCommand(opts = {}) {
         process.kill(supervisorPid, "SIGTERM");
       } catch {}
     }
-    const portFreed = await killByPort(port);
+    const portFreed = await killByPort(port, deps);
     killAllSubprocesses();
     cleanupPidFile("server");
     cleanupPidFile("supervisor");
     // #9455: only report success when the port is actually free — previously stop
     // printed "Server stopped." even when killByPort was a no-op (win32).
-    if (portFreed) {
-      console.log(t("stop.stopped"));
-    } else {
-      console.log(t("stop.notRunning"));
+    if (!portFreed) {
+      console.error(t("stop.portHeld", { port }));
+      return 1;
     }
+    console.log(t("stop.stopped"));
     return 0;
   }
 
@@ -92,51 +93,110 @@ export async function runStopCommand(opts = {}) {
 }
 
 /**
- * Kill the process listening on `port`. Returns true once the port is free
- * (or no listener was found), false if it could not be freed.
+ * Stop the server listening on `port`. Returns true only once the port is seen free, false when
+ * something still holds it.
  *
  * #9455: previously this was a no-op on win32 (`if (win32) return;`) yet the
  * caller still reported "Server stopped." — a lie. The win32 branch now uses
- * `netstat -ano` to find LISTENING PIDs and `process.kill()` (SIGTERM then
- * SIGKILL), mirroring the POSIX `lsof` path.
+ * `netstat -ano` to find LISTENING PIDs, mirroring the POSIX `lsof` path.
  */
 export async function killByPort(port, deps = {}) {
-  const exec = deps.execFileAsync || execFileAsync;
+  const exec = deps.execFileAsync || execWithTimeout;
   const kill = deps.processKill || ((p, sig) => process.kill(p, sig));
-  const running = deps.isPidRunning || isPidRunning;
   const wait = deps.sleep || sleep;
-  const platform = deps.platform || process.platform;
+  const portOpen = deps.isPortListening || isPortListening;
+  const win32 = (deps.platform || process.platform) === "win32";
+  const list = win32 ? listListenersWin32 : listListenersPosix;
+  const nameOf = win32 ? processNameWin32 : processNamePosix;
 
-  if (platform === "win32") {
-    return killByPortWin32(port, { exec, kill, running, wait });
+  let targets = null;
+  for (const signal of ["SIGTERM", "SIGKILL"]) {
+    const pids = await list(port, exec);
+    if (pids === null) return !(await portOpen(port));
+    if (pids.length === 0) return true;
+
+    const signalled = [];
+    for (const pid of pids) {
+      // SIGKILL is only for a server that has already ignored SIGTERM.
+      if (targets && !targets.includes(pid)) continue;
+      // Identify right before each signal: a PID can be reused while we wait.
+      const name = await nameOf(pid, exec);
+      if (!name || !SERVER_PROCESS.test(name)) continue;
+      signalled.push(pid);
+      try {
+        kill(pid, signal);
+      } catch {}
+    }
+    if (signalled.length === 0) return false;
+    targets = signalled;
+
+    for (let attempt = 0; attempt < 20; attempt++) {
+      await wait(250);
+      const left = await list(port, exec);
+      if (left === null) return !(await portOpen(port));
+      if (left.length === 0) return true;
+    }
   }
-  return killByPortPosix(port, { exec, kill, running, wait });
+  return false;
 }
 
-async function killByPortPosix(port, { exec, kill, running, wait }) {
-  let pids = [];
+/**
+ * What an OmniRoute server runs as: Node (whose main thread is named `MainThread` on Linux), Bun,
+ * Next's own title, or the desktop app. Anything else is left alone, above all a tunnel (`ssh -L`,
+ * Plink) that leads to an OmniRoute on another machine.
+ */
+const SERVER_PROCESS =
+  /^(?:(?!sshd?:).*[\\/])?(?:node|nodejs|bun|next-server|mainthread|omniroute|electron)\b[^\\/]*$/i;
+
+function execWithTimeout(command, args) {
+  return execFileAsync(command, args, { timeout: 10_000 });
+}
+
+/**
+ * PIDs listening on `port`, or null when that cannot be told. Only the listener is a server: a bare
+ * `lsof -ti :PORT` also prints every process with an open connection to the port, so it used to
+ * terminate the clients too: coding agents mid-turn.
+ */
+async function listListenersPosix(port, exec) {
   try {
-    const { stdout } = await exec("lsof", ["-ti", `:${port}`]);
-    pids = stdout
+    const { stdout } = await exec("lsof", ["-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"]);
+    return stdout
       .trim()
       .split("\n")
       .map((p) => parseInt(p, 10))
       .filter((p) => Number.isFinite(p) && p > 0);
-  } catch {
-    // lsof not available or no process on port
+  } catch (err) {
+    // lsof exits 1 with no output when nothing matches.
+    return err?.code === 1 && !err.stdout ? [] : null;
   }
-  return terminatePids(pids, { kill, running, wait });
 }
 
-async function killByPortWin32(port, { exec, kill, running, wait }) {
-  let pids = [];
+async function listListenersWin32(port, exec) {
   try {
     const { stdout } = await exec("netstat", ["-ano"]);
-    pids = parseNetstatPids(stdout, port);
+    return parseNetstatPids(stdout, port);
   } catch {
-    // netstat not available or empty
+    return null;
   }
-  return terminatePids(pids, { kill, running, wait });
+}
+
+async function processNamePosix(pid, exec) {
+  try {
+    const { stdout } = await exec("ps", ["-p", String(pid), "-o", "comm="]);
+    return stdout.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** `tasklist` prints `"node.exe","1234",...`, or an unquoted notice when nothing matches. */
+async function processNameWin32(pid, exec) {
+  try {
+    const { stdout } = await exec("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]);
+    return /^\s*"([^"]+)"/.exec(stdout)?.[1] ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function parseNetstatPids(stdout, port) {
@@ -154,21 +214,4 @@ function parseNetstatPids(stdout, port) {
     if (Number.isFinite(pid) && pid > 0 && !pids.includes(pid)) pids.push(pid);
   }
   return pids;
-}
-
-async function terminatePids(pids, { kill, running, wait }) {
-  if (pids.length === 0) return true;
-  for (const p of pids) {
-    try {
-      kill(p, "SIGTERM");
-    } catch {}
-  }
-  await wait(1000);
-  for (const p of pids) {
-    try {
-      if (running(p)) kill(p, "SIGKILL");
-    } catch {}
-  }
-  // Confirm the port is free: any PID still alive means we failed.
-  return pids.every((p) => !running(p));
 }
