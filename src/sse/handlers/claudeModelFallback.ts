@@ -20,7 +20,7 @@ import * as log from "../utils/logger";
 
 /** The JC installation's default chain, used when the variable is not set. */
 const FABLE = "claude-fable-5-2";
-const OPUS = "claude-opus-5-5";
+const OPUS = "claude-opus-5-6";
 export const DEFAULT_CLAUDE_MODEL_FALLBACK_CHAIN = `${FABLE}>${OPUS}`;
 
 export function isClaudeTerminalSource(model: unknown): model is typeof FABLE | typeof OPUS {

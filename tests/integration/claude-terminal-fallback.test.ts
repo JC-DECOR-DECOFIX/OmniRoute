@@ -10,7 +10,7 @@ import { createChatPipelineHarness } from "./_chatPipelineHarness.ts";
 
 const SOL = "gpt-6.2-sol";
 const TARGET = `codex/${SOL}`;
-const OPUS = "claude-opus-5-5";
+const OPUS = "claude-opus-5-6";
 const FABLE = "claude-fable-5-2";
 process.env.OMNIROUTE_CLAUDE_ACCOUNT_CONTINUITY_ONLY = "true";
 const h = await createChatPipelineHarness("claude-terminal");
@@ -325,7 +325,12 @@ test("Fable → Opus → Codex; a mixed Fable pool must still try eligible Opus 
   );
 });
 
-for (const model of ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2-20261101"]) {
+for (const model of [
+  "claude-opus-5-5",
+  "claude-sonnet-5-5",
+  "claude-haiku-5-5",
+  "claude-fable-5-2-20261101",
+]) {
   test(`${model} stays on its own pool even when the Sol grant exists`, async () => {
     const { key } = await pool();
     const sent = mockUpstream(({ account }) =>

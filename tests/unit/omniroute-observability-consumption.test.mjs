@@ -85,6 +85,14 @@ test("tokens_input already holds the cache: input without cache is what is left"
   assert.equal(today.models[0].label, "Opus 5.5");
 });
 
+test("Opus 5.6 is priced as Opus 5.5 and shown under its own name", () => {
+  const db = fixture([{ ...OPUS, model: "claude-opus-5-6", at: "2026-12-15T12:00:00.000Z" }]);
+  const today = buildConsumption(db, { now: NOW, fx: FX }).periods.today;
+  assert.equal(today.usd, 25.2);
+  assert.equal(today.unpriced, null);
+  assert.equal(today.models[0].label, "Opus 5.6");
+});
+
 test("each request counts in every period it falls in; failures and other providers never", () => {
   const db = fixture([
     { ...OPUS, at: "2026-12-15T03:00:00.000Z" }, // today, first instant

@@ -16,6 +16,7 @@ export const PRICE_SOURCES = {
 // US$ per million tokens: input without cache, output (reasoning included), cache read, cache write.
 export const PRICES = {
   claude: {
+    "claude-opus-5-6": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
     "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
     "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
     "claude-fable-5-2": { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 },
@@ -31,6 +32,7 @@ export const PRICES = {
 };
 
 const LABELS = {
+  "claude-opus-5-6": "Opus 5.6",
   "claude-opus-5-5": "Opus 5.5",
   "claude-sonnet-5-5": "Sonnet 5.5",
   "claude-fable-5-2": "Fable 5.2",

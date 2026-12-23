@@ -34,6 +34,7 @@ jobs:
           --import ./tests/_setup/isolateDataDir.ts --test
           tests/integration/claude-account-continuity.test.ts
           tests/integration/claude-oauth-failover-matrix.test.ts
+          tests/integration/claude-opus-quota-continuity.test.ts
           tests/integration/claude-opus-recovery.test.ts
           tests/integration/claude-terminal-fallback.test.ts
           tests/unit/claude-continuity-refresh.test.ts

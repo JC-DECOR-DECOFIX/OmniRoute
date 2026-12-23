@@ -14,7 +14,7 @@ mixed outage also walks the configured Claude model chain (Fable → Opus by def
 admission/limiter pressure, client errors, explicit pins, combo routing, managed leases,
 and aborts or streams already delivering output do not trigger the cross-provider hop.
 Local proxy failures, renewal interruptions and timeouts are not upstream account evidence.
-Only requests resolved to the canonical Claude subscription IDs `claude-opus-5-5` and
+Only requests resolved to the canonical Claude subscription IDs `claude-opus-5-6` and
 `claude-fable-5-2` can reach Sol. Existing aliases and context hints qualify only if they
 resolve to one of those exact IDs and the key already permits the alias. A connection
 default that changes the dispatched model cannot count as proof of exhaustion. Fable

@@ -99,6 +99,18 @@ short cooldowns. A pool where every account is exhausted still answers at once.
 A client disconnect during the wait answers 499 and dispatches nothing. Pins,
 combos, managed leases and live combo tests never wait.
 
+### Owner's rule for exhausted quota (2026-12-22)
+
+A mission stays on Claude Code and Opus 5.6. When one subscription runs out, the same request goes to
+the next authorized subscription with the same model and conversation. Fable never takes over by
+itself: the chain below only leaves Fable, for a session someone put on it. With no Opus account left
+the gateway answers 429 with `Retry-After` and `continuity.pool_eligible_at`, and the session resumes
+later with its history. `OMNIROUTE_CLAUDE_TERMINAL_FALLBACK` therefore stays `off` here, even though
+the installation's key holds the Codex grant. Sessions still on Opus 5.5 keep their model and rotate
+accounts the same way; only the automatic target and the one-shot recovery moved to Opus 5.6.
+`tests/integration/claude-opus-quota-continuity.test.ts` proves it, with the real Claude Code when
+`OMNIROUTE_TEST_CLAUDE_BINARY` names its binary.
+
 ### Model fallback when the pool is rate-limited
 
 Authorized by the owner on 2026-11-19 after every account hit Claude Fable 5.2's
@@ -111,7 +123,7 @@ every eligible account is unavailable for it only because of a rate limit or an
 exhausted quota (live or from the cached per-model cooldown),
 `src/sse/handlers/claudeModelFallback.ts` sends the same request once more for the
 next model of `OMNIROUTE_CLAUDE_MODEL_FALLBACK_CHAIN`. Unset, the chain is
-`claude-fable-5-2>claude-opus-5-5`; links are comma-separated `from>to[>next]`, and
+`claude-fable-5-2>claude-opus-5-6`; links are comma-separated `from>to[>next]`, and
 an empty value or `off` disables it. The fallback model goes through the same
 authorized pool, priority order and per-model cooldowns.
 

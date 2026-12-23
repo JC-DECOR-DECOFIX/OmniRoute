@@ -22,10 +22,10 @@ export async function registerClaudeModelFallbackCases({
     headers?: Record<string, string>
   ) => Promise<Response>;
 }) {
-  // ── Model fallback: Fable 5.2 → Opus 5.5 when the whole pool is rate-limited for Fable ─────────
+  // ── Model fallback: Fable 5.2 → Opus 5.6 when the whole pool is rate-limited for Fable ─────────
 
   const FABLE = "claude-fable-5-2";
-  const OPUS = "claude-opus-5-5";
+  const OPUS = "claude-opus-5-6";
   const RATE_LIMIT_WORDING =
     "This request would exceed your account's rate limit. Please try again later.";
   const fallbackChain = await import("../../src/sse/handlers/claudeModelFallback.ts");
@@ -192,7 +192,7 @@ export async function registerClaudeModelFallbackCases({
     assert.equal(response.headers.get("X-OmniRoute-Effective-Model"), OPUS);
     assert.match(
       String(response.headers.get("X-OmniRoute-Model-Fallback")),
-      /claude-fable-5-2>claude-opus-5-5/
+      /claude-fable-5-2>claude-opus-5-6/
     );
 
     // Opus receives the request Fable received, without Fable's signed thinking: the same
@@ -522,7 +522,7 @@ export async function registerClaudeModelFallbackCases({
         .map((line) => JSON.parse(line.slice(6)));
       const start = events.find((event) => event.type === "message_start");
       assert.ok(start, "message_start is streamed");
-      assert.match(String(start.message.model), /claude-opus-5-5/);
+      assert.match(String(start.message.model), /claude-opus-5-6/);
       assert.doesNotMatch(String(start.message.model), /fable/);
 
       upstream((_account, upstreamModel) =>
@@ -531,7 +531,7 @@ export async function registerClaudeModelFallbackCases({
       const json = await call(key.key, fableToolLoop());
       const answer = await json.json();
       assert.equal(json.status, 200);
-      assert.match(String(answer.model), /claude-opus-5-5/);
+      assert.match(String(answer.model), /claude-opus-5-6/);
       assert.doesNotMatch(String(answer.model), /fable/);
     } finally {
       await h.settingsDb.updateSettings({ echoRequestedModelName: false });

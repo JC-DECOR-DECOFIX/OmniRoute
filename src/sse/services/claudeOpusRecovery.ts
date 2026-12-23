@@ -15,7 +15,9 @@ import { applyExclusiveConnectionLeasePolicy } from "./exclusiveConnectionLeaseP
 import { evaluateQuotaLimitPolicy } from "./accountQuotaPolicy";
 import { isTerminalConnectionStatus } from "./connectionTerminalStatus";
 
-export const CLAUDE_RECOVERY_MODEL = "claude-opus-5-5";
+export const CLAUDE_RECOVERY_MODEL = "claude-opus-5-6";
+/** Saved sessions still run on 5.5: the provider's own deadline is honored for both versions. */
+const PROVIDER_DEADLINE_MODELS = new Set([CLAUDE_RECOVERY_MODEL, "claude-opus-5-5"]);
 export type RecoverySlot = { used: boolean };
 export type OpusRecoverySelection = { modelStr: string; signal: AbortSignal | null };
 export type Claude429Evidence = {
@@ -149,7 +151,11 @@ export function opusRetryWaitMs(
   status: number,
   hint?: number | null
 ) {
-  return provider === "claude" && model === CLAUDE_RECOVERY_MODEL && status === 429 && hint
+  return provider === "claude" &&
+    model &&
+    PROVIDER_DEADLINE_MODELS.has(model) &&
+    status === 429 &&
+    hint
     ? Math.max(0, hint - Date.now())
     : 0;
 }
