@@ -499,7 +499,7 @@
     "stopped": "伺服器已停止。",
     "notRunning": "沒有伺服器在執行。",
     "portFallback": "未找到 PID 檔案，嘗試通過埠停止...",
-    "portHeld": "連接埠 {port} 仍被占用。監聽該連接埠的是 SSH 通道、無法識別的程序或未結束的程序，因此未停止該連接埠上的 OmniRoute。"
+    "portHeld": "連接埠 {port} 仍被占用。監聽該連接埠的程序不是 OmniRoute 伺服器（例如 SSH 通道），或者尚未結束。"
   },
   "restart": {
     "description": "重啟 OmniRoute 伺服器",

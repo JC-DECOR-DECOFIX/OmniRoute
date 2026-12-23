@@ -1,1 +1,1 @@
-- **fix(cli):** `omniroute stop` stops only the process listening on the port, never its clients or an SSH tunnel, and reports when the port stays in use ([#33](https://github.com/JC-DECOR-DECOFIX/OmniRoute/pull/33)).
+- **fix(cli):** without a PID file, `omniroute stop` now stops only an OmniRoute server listening on the port, not its clients or an SSH tunnel, and `stop` and `restart` report when the port stays in use ([#33](https://github.com/JC-DECOR-DECOFIX/OmniRoute/pull/33)).

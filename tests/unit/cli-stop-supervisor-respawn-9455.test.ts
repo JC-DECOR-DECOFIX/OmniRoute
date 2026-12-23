@@ -160,7 +160,9 @@ test("Defect 2: killByPort on win32 must actually kill the port listener via net
     execFileAsync: async (cmd: string, args: string[]) => {
       if (cmd.endsWith("netstat")) {
         return {
-          stdout: `  TCP    0.0.0.0:20128    0.0.0.0:0    LISTENING    ${FAKE_WIN_PID}\r\n`,
+          stdout: kills.length
+            ? ""
+            : `  TCP    0.0.0.0:20128    0.0.0.0:0    LISTENING    ${FAKE_WIN_PID}\r\n`,
           stderr: "",
         };
       }
@@ -213,7 +215,12 @@ test("netstat parsing: only LISTENING lines matching the exact port are selected
   const deps = {
     platform: "win32",
     execFileAsync: async (cmd: string, _args: string[]) => ({
-      stdout: cmd === "netstat" ? stdout : '"node.exe","1","Console","1","90,000 K"\r\n',
+      stdout:
+        cmd === "netstat"
+          ? kills.length
+            ? ""
+            : stdout
+          : '"node.exe","1","Console","1","90,000 K"\r\n',
       stderr: "",
     }),
     processKill: (p: number, sig: string | number) => {

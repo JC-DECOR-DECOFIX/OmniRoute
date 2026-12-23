@@ -501,7 +501,7 @@
     "stopped": "Server stopped.",
     "notRunning": "No server is running.",
     "portFallback": "No PID file found, attempting port-based stop...",
-    "portHeld": "Port {port} is still in use. Its listener is an SSH tunnel, could not be identified or did not exit, so OmniRoute was not stopped there."
+    "portHeld": "Port {port} is still in use. Its listener is not an OmniRoute server (an SSH tunnel, for example) or did not exit."
   },
   "restart": {
     "description": "Restart the OmniRoute server",

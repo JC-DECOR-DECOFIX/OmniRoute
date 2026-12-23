@@ -13,15 +13,15 @@ export function registerRestart(program) {
     });
 }
 
-export async function runRestartCommand(opts = {}) {
+export async function runRestartCommand(opts = {}, deps = {}) {
   console.log(t("restart.restarting"));
 
   // The port is still held, so a new server could not bind it.
-  const stopCode = await runStopCommand(opts);
+  const stopCode = await (deps.runStop || runStopCommand)(opts);
   if (stopCode !== 0) return stopCode;
-  await sleep(1000);
+  await (deps.sleep || sleep)(1000);
 
-  const { runServe } = await import("./serve.mjs");
+  const runServe = deps.runServe || (await import("./serve.mjs")).runServe;
   await runServe(opts);
   return 0;
 }
