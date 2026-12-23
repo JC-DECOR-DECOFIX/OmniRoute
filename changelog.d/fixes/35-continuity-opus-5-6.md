@@ -1,0 +1,1 @@
+- **fix(sse):** the Claude continuity pool now treats Opus 5.6 as its Opus: it is the automatic target after Fable and the model the one-shot quota recovery covers; sessions on Opus 5.5 keep their model and still rotate accounts.

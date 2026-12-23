@@ -5,7 +5,7 @@ import { createChatPipelineHarness } from "./_chatPipelineHarness.ts";
 
 const SOL = "gpt-6.2-sol";
 const TARGET = `codex/${SOL}`;
-const OPUS = "claude-opus-5-5";
+const OPUS = "claude-opus-5-6";
 process.env.OMNIROUTE_CLAUDE_ACCOUNT_CONTINUITY_ONLY = "true";
 const h = await createChatPipelineHarness("claude-opus-recovery");
 const { updateApiKeyPermissions } = await import("../../src/lib/db/apiKeys.ts");

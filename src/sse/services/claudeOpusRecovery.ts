@@ -15,7 +15,7 @@ import { applyExclusiveConnectionLeasePolicy } from "./exclusiveConnectionLeaseP
 import { evaluateQuotaLimitPolicy } from "./accountQuotaPolicy";
 import { isTerminalConnectionStatus } from "./connectionTerminalStatus";
 
-export const CLAUDE_RECOVERY_MODEL = "claude-opus-5-5";
+export const CLAUDE_RECOVERY_MODEL = "claude-opus-5-6";
 export type RecoverySlot = { used: boolean };
 export type OpusRecoverySelection = { modelStr: string; signal: AbortSignal | null };
 export type Claude429Evidence = {
