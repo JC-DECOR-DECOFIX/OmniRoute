@@ -45,7 +45,8 @@ function isolated() {
       platform: "darwin",
       execFileAsync: async (cmd: string) => {
         commands.push(cmd);
-        return { stdout: "", stderr: "" };
+        // What execFile does when lsof finds no listener.
+        throw Object.assign(new Error("Command failed: lsof"), { code: 1, stdout: "", stderr: "" });
       },
       processKill: () => assert.fail("no process may be signalled"),
     },

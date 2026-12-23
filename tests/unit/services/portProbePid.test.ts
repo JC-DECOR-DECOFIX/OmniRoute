@@ -8,10 +8,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { connect, createServer } from "node:net";
-import { execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { createServer } from "node:net";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -124,31 +123,22 @@ test("resolvePortPid finds the pid holding a port", async () => {
   }
 });
 
-test("resolvePortPid returns the listener, not a client of the port", async () => {
-  // The supervisor may terminate this pid. The client is this process, which is older than the
-  // listener, so an unfiltered lsof prints it first.
-  const signal = AbortSignal.timeout(10_000);
-  const child = spawn(
-    process.execPath,
-    [
-      "-e",
-      `const s=require("net").createServer(c=>c.on("error",()=>{}));s.listen(0,"127.0.0.1",()=>console.log(s.address().port))`,
-    ],
-    { stdio: ["ignore", "pipe", "inherit"] }
-  );
+test("resolvePortPid asks lsof for the listener, not for the clients of the port", async (t) => {
+  // The supervisor may terminate this pid. A fake lsof makes the check independent of the tools
+  // installed here and of the order in which the real one prints the pids.
+  if (process.platform === "win32") return t.skip("POSIX only");
+  const shim = mkdtempSync(path.join(tmpdir(), "portprobe-lsof-"));
+  const originalPath = process.env.PATH;
   try {
-    const [line] = await once(child.stdout!, "data", { signal });
-    const port = Number(String(line).trim());
-    const client = connect(port, "127.0.0.1");
-    client.on("error", () => {});
-    try {
-      await once(client, "connect", { signal });
-      assert.equal(await resolvePortPid(port), child.pid);
-    } finally {
-      client.destroy();
-    }
+    const script = `#!/bin/sh\necho "$@" > "${shim}/args"\necho 596922\n`;
+    writeFileSync(path.join(shim, "lsof"), script, { mode: 0o755 });
+    process.env.PATH = `${shim}${path.delimiter}${originalPath}`;
+    assert.equal(await resolvePortPid(29991), 596922);
+    const args = readFileSync(path.join(shim, "args"), "utf8").trim();
+    assert.equal(args, "-nP -t -iTCP:29991 -sTCP:LISTEN");
   } finally {
-    child.kill("SIGKILL");
+    process.env.PATH = originalPath;
+    rmSync(shim, { recursive: true, force: true });
   }
 });
 
