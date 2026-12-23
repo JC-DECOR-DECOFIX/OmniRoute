@@ -8,8 +8,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:net";
-import { execFileSync } from "node:child_process";
+import { connect, createServer } from "node:net";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -120,6 +121,34 @@ test("resolvePortPid finds the pid holding a port", async () => {
     assert.equal(await resolvePortPid(29994), process.pid);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("resolvePortPid returns the listener, not a client of the port", async () => {
+  // The supervisor may terminate this pid. The client is this process, which is older than the
+  // listener, so an unfiltered lsof prints it first.
+  const signal = AbortSignal.timeout(10_000);
+  const child = spawn(
+    process.execPath,
+    [
+      "-e",
+      `const s=require("net").createServer(c=>c.on("error",()=>{}));s.listen(0,"127.0.0.1",()=>console.log(s.address().port))`,
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] }
+  );
+  try {
+    const [line] = await once(child.stdout!, "data", { signal });
+    const port = Number(String(line).trim());
+    const client = connect(port, "127.0.0.1");
+    client.on("error", () => {});
+    try {
+      await once(client, "connect", { signal });
+      assert.equal(await resolvePortPid(port), child.pid);
+    } finally {
+      client.destroy();
+    }
+  } finally {
+    child.kill("SIGKILL");
   }
 });
 

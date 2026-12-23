@@ -16,7 +16,9 @@ export function registerRestart(program) {
 export async function runRestartCommand(opts = {}) {
   console.log(t("restart.restarting"));
 
-  await runStopCommand(opts);
+  // The port is still held, so a new server could not bind it.
+  const stopCode = await runStopCommand(opts);
+  if (stopCode !== 0) return stopCode;
   await sleep(1000);
 
   const { runServe } = await import("./serve.mjs");

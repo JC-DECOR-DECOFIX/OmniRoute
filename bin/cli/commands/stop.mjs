@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import path from "node:path";
 import { promisify } from "node:util";
 import {
   readPidFile,
@@ -23,7 +22,7 @@ export function registerStop(program) {
     });
 }
 
-export async function runStopCommand(opts = {}) {
+export async function runStopCommand(opts = {}, deps = {}) {
   const pid = readPidFile("server");
   // #9455: when the server was started with a supervisor (the default), killing only
   // the child lets the supervisor respawn it immediately. The supervisor's PID is
@@ -74,17 +73,17 @@ export async function runStopCommand(opts = {}) {
         process.kill(supervisorPid, "SIGTERM");
       } catch {}
     }
-    const portFreed = await killByPort(port);
+    const portFreed = await killByPort(port, deps);
     killAllSubprocesses();
     cleanupPidFile("server");
     cleanupPidFile("supervisor");
     // #9455: only report success when the port is actually free — previously stop
     // printed "Server stopped." even when killByPort was a no-op (win32).
-    if (portFreed) {
-      console.log(t("stop.stopped"));
-    } else {
-      console.log(t("stop.notRunning"));
+    if (!portFreed) {
+      console.error(t("stop.portHeld", { port }));
+      return 1;
     }
+    console.log(t("stop.stopped"));
     return 0;
   }
 
@@ -93,8 +92,8 @@ export async function runStopCommand(opts = {}) {
 }
 
 /**
- * Kill the process listening on `port`. Returns true once the port is free
- * (or no listener was found), false if it could not be freed.
+ * Stop the server listening on `port`. Returns true once the port is free (or no listener was
+ * found), false if it is still held: the listener survived, or was deliberately left alone.
  *
  * #9455: previously this was a no-op on win32 (`if (win32) return;`) yet the
  * caller still reported "Server stopped." — a lie. The win32 branch now uses
@@ -106,58 +105,81 @@ export async function killByPort(port, deps = {}) {
   const kill = deps.processKill || ((p, sig) => process.kill(p, sig));
   const running = deps.isPidRunning || isPidRunning;
   const wait = deps.sleep || sleep;
-  const platform = deps.platform || process.platform;
+  const win32 = (deps.platform || process.platform) === "win32";
+  const list = win32 ? listListenersWin32 : listListenersPosix;
+  const nameOf = win32 ? processNameWin32 : processNamePosix;
 
-  if (platform === "win32") {
-    return killByPortWin32(port, { exec, kill, running, wait });
+  const found = await list(port, exec);
+  if (found.length === 0) return true;
+
+  const servers = [];
+  for (const pid of found) {
+    const name = await nameOf(pid, exec);
+    // An unidentified listener may be a tunnel, so it is left alone as well.
+    if (name && !SSH_PROCESS.test(name)) servers.push(pid);
   }
-  return killByPortPosix(port, { exec, kill, running, wait });
+
+  // Identifying took time. Signal only what still listens, so that a PID the system has since
+  // given to another process is not hit.
+  const current = servers.length > 0 ? await list(port, exec) : found;
+  const stopped = await terminatePids(
+    servers.filter((pid) => current.includes(pid)),
+    { kill, running, wait }
+  );
+  return stopped && current.every((pid) => servers.includes(pid));
 }
+
+/**
+ * An ssh forward leads to an OmniRoute on another machine; it is not ours to stop. Matches `ssh`,
+ * `sshd` and `sshd-session`, with a path, an `.exe` suffix or a rewritten title (`ssh: ... [mux]`).
+ */
+const SSH_PROCESS = /^(?:.*[\\/])?sshd?(?:-session)?(?:\.exe)?(?::.*)?$/i;
 
 /**
  * Only the listener is a server. A bare `lsof -ti :PORT` also prints every process with an open
  * connection to the port, so it used to terminate the clients too: coding agents mid-turn.
  */
-async function killByPortPosix(port, { exec, kill, running, wait }) {
-  let pids = [];
+async function listListenersPosix(port, exec) {
   try {
     const { stdout } = await exec("lsof", ["-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"]);
-    pids = stdout
+    return stdout
       .trim()
       .split("\n")
       .map((p) => parseInt(p, 10))
       .filter((p) => Number.isFinite(p) && p > 0);
   } catch {
     // lsof not available or no process on port
-  }
-  const servers = [];
-  for (const pid of pids) {
-    if (!(await isSshForward(pid, exec))) servers.push(pid);
-  }
-  const stopped = await terminatePids(servers, { kill, running, wait });
-  // A forward left in place still holds the port, so it was not freed.
-  return stopped && servers.length === pids.length;
-}
-
-/** An `ssh -L` listener leads to an OmniRoute on another machine; it is not ours to stop. */
-async function isSshForward(pid, exec) {
-  try {
-    const { stdout } = await exec("ps", ["-p", String(pid), "-o", "comm="]);
-    return path.basename(stdout.trim()) === "ssh";
-  } catch {
-    return false;
+    return [];
   }
 }
 
-async function killByPortWin32(port, { exec, kill, running, wait }) {
-  let pids = [];
+async function listListenersWin32(port, exec) {
   try {
     const { stdout } = await exec("netstat", ["-ano"]);
-    pids = parseNetstatPids(stdout, port);
+    return parseNetstatPids(stdout, port);
   } catch {
     // netstat not available or empty
+    return [];
   }
-  return terminatePids(pids, { kill, running, wait });
+}
+
+async function processNamePosix(pid, exec) {
+  try {
+    const { stdout } = await exec("ps", ["-p", String(pid), "-o", "comm="]);
+    return stdout.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** `tasklist` prints `"node.exe","1234",...`, or an unquoted notice when nothing matches. */
+async function processNameWin32(pid, exec) {
+  try {
+    const { stdout } = await exec("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]);
+    return /^\s*"([^"]+)"/.exec(stdout)?.[1] ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function parseNetstatPids(stdout, port) {

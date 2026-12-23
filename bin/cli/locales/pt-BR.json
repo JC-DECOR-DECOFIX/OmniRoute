@@ -500,7 +500,8 @@
     "stopping": "Parando servidor (PID {pid})...",
     "stopped": "Servidor parado.",
     "notRunning": "Nenhum servidor está em execução.",
-    "portFallback": "Arquivo PID não encontrado, tentando parar pela porta..."
+    "portFallback": "Arquivo PID não encontrado, tentando parar pela porta...",
+    "portHeld": "A porta {port} continua em uso. Quem a escuta é um túnel SSH, não pôde ser identificado ou não encerrou, então o OmniRoute não foi parado nela."
   },
   "restart": {
     "description": "Reiniciar o servidor OmniRoute",

@@ -498,7 +498,8 @@
     "stopping": "正在停止服务器（PID {pid}）...",
     "stopped": "服务器已停止。",
     "notRunning": "没有服务器在运行。",
-    "portFallback": "未找到 PID 文件，尝试通过端口停止..."
+    "portFallback": "未找到 PID 文件，尝试通过端口停止...",
+    "portHeld": "端口 {port} 仍被占用。监听该端口的是 SSH 隧道、无法识别的进程或未退出的进程，因此未停止该端口上的 OmniRoute。"
   },
   "restart": {
     "description": "重启 OmniRoute 服务器",
