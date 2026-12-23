@@ -22,7 +22,8 @@ process.env.OMNIROUTE_CLAUDE_ACCOUNT_CONTINUITY_ONLY = "true";
 const h = await createChatPipelineHarness("claude-opus-quota-continuity");
 const { updateApiKeyPermissions } = await import("../../src/lib/db/apiKeys.ts");
 const { replaceSyncedAvailableModelsForConnection } = await import("../../src/lib/db/models.ts");
-const { updateProviderConnection } = await import("../../src/lib/db/providers.ts");
+const { getProviderConnectionById, updateProviderConnection } =
+  await import("../../src/lib/db/providers.ts");
 const { clearAllModelLockouts } = await import("../../open-sse/services/accountFallback.ts");
 const { runAuthzPipeline } = await import("../../src/server/authz/pipeline.ts");
 
@@ -114,6 +115,8 @@ function answer({ model, body }: Upstream, block: Block): Response {
 const text = (value: string): Block => ({ type: "text", text: value });
 
 const RETRY_AFTER_SECONDS = 7200;
+const MODEL_LIMIT = "This request would exceed your account's rate limit. Please try again later.";
+const SUBSCRIPTION_LIMIT = "You've hit your weekly usage limit.";
 
 /** Only the clock moves: the locks written by the 429s are never cleared by hand. */
 function simulatedClock(t: TestContext) {
@@ -122,7 +125,11 @@ function simulatedClock(t: TestContext) {
 }
 
 /** Upstream double: accounts in `exhausted` refuse with the subscription's own 429 and deadline. */
-function mockUpstream(exhausted: Set<string>, respond: (request: Upstream) => Block) {
+function mockUpstream(
+  exhausted: Set<string>,
+  respond: (request: Upstream) => Block,
+  message = MODEL_LIMIT
+) {
   const calls: (Upstream & { status: number })[] = [];
   globalThis.fetch = async (url, init) => {
     assert.match(String(url), /^https:\/\/(?:api\.anthropic\.com|chatgpt\.com)\//);
@@ -140,7 +147,7 @@ function mockUpstream(exhausted: Set<string>, respond: (request: Upstream) => Bl
         type: "error",
         error: {
           type: "rate_limit_error",
-          message: "This request would exceed your account's rate limit. Please try again later.",
+          message,
         },
       },
       { status, headers: { "retry-after": String(RETRY_AFTER_SECONDS) } }
@@ -185,6 +192,25 @@ for (const model of [OPUS, PREVIOUS_OPUS]) {
     assert.deepEqual(calls.at(-1)?.body.messages, calls[0].body.messages);
   });
 }
+
+test("whole subscription exhausted: the account leaves for every model and Opus 5.6 goes on", async (t) => {
+  simulatedClock(t);
+  const { claude, key } = await pool();
+  const exhausted = new Set(["A"]);
+  const calls = mockUpstream(exhausted, () => text("done"), SUBSCRIPTION_LIMIT);
+  assert.equal((await send(key.key, OPUS, [question])).status, 200);
+  assert.deepEqual(trail(calls), [`A ${OPUS} 429`, `B ${OPUS} 200`]);
+  const account = await getProviderConnectionById(claude[0].id);
+  assert.equal(account?.testStatus, "unavailable");
+  assert.ok(Date.parse(String(account?.rateLimitedUntil)) > Date.now());
+
+  exhausted.add("B").add("C");
+  const response = await send(key.key, OPUS, [question]);
+  assert.equal(response.status, 429);
+  assert.equal((await response.json()).continuity.model_fallback, undefined);
+  assert.deepEqual([...new Set(calls.map(({ model }) => model))], [OPUS]);
+  assert.ok(calls.every(({ account: name }) => name !== "Codex"));
+});
 
 test("quota exhausted everywhere: Opus 5.6 waits, says when, and never becomes Fable or Codex", async (t) => {
   simulatedClock(t);

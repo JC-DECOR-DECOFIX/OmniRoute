@@ -325,7 +325,12 @@ test("Fable → Opus → Codex; a mixed Fable pool must still try eligible Opus 
   );
 });
 
-for (const model of ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2-20261101"]) {
+for (const model of [
+  "claude-opus-5-5",
+  "claude-sonnet-5-5",
+  "claude-haiku-5-5",
+  "claude-fable-5-2-20261101",
+]) {
   test(`${model} stays on its own pool even when the Sol grant exists`, async () => {
     const { key } = await pool();
     const sent = mockUpstream(({ account }) =>
