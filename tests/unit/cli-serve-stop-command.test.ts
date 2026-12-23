@@ -39,8 +39,10 @@ async function withEnv(fn: (dataDir: string) => Promise<void>) {
  */
 function isolated() {
   const commands: string[] = [];
+  const signals: number[] = [];
   return {
     commands,
+    signals,
     deps: {
       platform: "darwin",
       execFileAsync: async (cmd: string) => {
@@ -48,7 +50,7 @@ function isolated() {
         // What execFile does when lsof finds no listener.
         throw Object.assign(new Error("Command failed: lsof"), { code: 1, stdout: "", stderr: "" });
       },
-      processKill: () => assert.fail("no process may be signalled"),
+      processKill: (pid: number) => signals.push(pid),
     },
   };
 }
@@ -56,9 +58,10 @@ function isolated() {
 test("stop returns 0 when no server is running (no PID file)", async () => {
   await withEnv(async () => {
     const { runStopCommand } = await import("../../bin/cli/commands/stop.mjs");
-    const { commands, deps } = isolated();
+    const { commands, signals, deps } = isolated();
     assert.equal(await runStopCommand({}, deps), 0);
     assert.deepEqual(commands, ["lsof"]);
+    assert.deepEqual(signals, []);
   });
 });
 
@@ -68,8 +71,9 @@ test("stop returns 0 when PID file exists but process is gone", async () => {
     fs.writeFileSync(path.join(dataDir, "server", ".pid"), "999999999", "utf8");
 
     const { runStopCommand } = await import("../../bin/cli/commands/stop.mjs");
-    const { commands, deps } = isolated();
+    const { commands, signals, deps } = isolated();
     assert.equal(await runStopCommand({}, deps), 0);
     assert.deepEqual(commands, [], "a stale PID file must not lead to the port fallback");
+    assert.deepEqual(signals, []);
   });
 });

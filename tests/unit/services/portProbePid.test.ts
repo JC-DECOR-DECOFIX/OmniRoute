@@ -130,7 +130,7 @@ test("resolvePortPid asks lsof for the listener, not for the clients of the port
   const shim = mkdtempSync(path.join(tmpdir(), "portprobe-lsof-"));
   const originalPath = process.env.PATH;
   try {
-    const script = `#!/bin/sh\necho "$@" > "${shim}/args"\necho 596922\n`;
+    const script = '#!/bin/sh\necho "$@" > "${0%/*}/args"\necho 596922\n';
     writeFileSync(path.join(shim, "lsof"), script, { mode: 0o755 });
     process.env.PATH = `${shim}${path.delimiter}${originalPath}`;
     assert.equal(await resolvePortPid(29991), 596922);
