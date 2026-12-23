@@ -482,6 +482,36 @@ for (const name of [
   });
 }
 
+for (const model of [OPUS, "claude-opus-5-5"]) {
+  test(`Opus recovery: ${model} waits for the provider's own deadline`, async (t) => {
+    process.env.OMNIROUTE_CLAUDE_TERMINAL_FALLBACK = "off";
+    const { key, connections } = await pool();
+    const start = Date.parse("2026-11-20T13:26:41.000Z");
+    t.mock.timers.enable({ apis: ["Date"], now: start });
+    t.after(() => clearAllModelLockouts());
+    mockUpstream(() => {
+      const response = upstreamError(429);
+      response.headers.set("Retry-After", "7200");
+      return response;
+    });
+    await (await call(key.key, messages(model))).text();
+    for (const { id } of connections) {
+      assert.equal(getModelLockoutInfo("claude", id, model)?.remainingMs, 7_200_000);
+    }
+    const sent = mockUpstream(({ model: served }) => claudeJson(served));
+    t.mock.timers.setTime(start + 7_100_000);
+    const early = await call(key.key, messages(model));
+    assert.equal(early.status, 429);
+    await early.text();
+    assert.deepEqual(sent, []);
+    t.mock.timers.setTime(start + 7_201_000);
+    const later = await call(key.key, messages(model));
+    assert.equal(later.status, 200);
+    await later.text();
+    assert.equal(sent.at(-1)?.model, model);
+  });
+}
+
 for (const status of [401, 403]) {
   test(`Opus recovery: ${status} from the one-shot request does not terminalize the account`, async (t) => {
     const { key, c, time } = await recoverableOpusFixture(t, undefined, true);

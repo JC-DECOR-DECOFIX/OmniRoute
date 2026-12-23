@@ -5,11 +5,11 @@
  *
  * The key also holds the Codex grant and the terminal hop is off, as in the JC installation.
  */
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
@@ -36,13 +36,19 @@ test.after(() => h.cleanup());
 async function pool() {
   const claude = [];
   for (const account of ["A", "B", "C"]) {
-    claude.push(
-      await h.seedConnection("claude", {
-        name: `opus-${account}`,
-        apiKey: account,
-        priority: claude.length + 1,
-      })
-    );
+    const connection = await h.seedConnection("claude", {
+      name: `opus-${account}`,
+      apiKey: account,
+      priority: claude.length + 1,
+    });
+    // Subscriptions, as in production: OAuth tokens and no API key.
+    await updateProviderConnection(connection.id, {
+      authType: "oauth",
+      apiKey: null,
+      accessToken: account,
+      expiresAt: "2099-01-01T00:00:00Z",
+    });
+    claude.push(connection);
   }
   const codex = await h.seedConnection("codex", { apiKey: "synthetic-codex" });
   await replaceSyncedAvailableModelsForConnection("codex", codex.id, [
@@ -107,14 +113,24 @@ function answer({ model, body }: Upstream, block: Block): Response {
 
 const text = (value: string): Block => ({ type: "text", text: value });
 
-/** Upstream double: accounts in `exhausted` refuse with the subscription's own 429. */
+const RETRY_AFTER_SECONDS = 7200;
+
+/** Only the clock moves: the locks written by the 429s are never cleared by hand. */
+function simulatedClock(t: TestContext) {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-22T13:00:00Z") });
+  t.after(() => clearAllModelLockouts());
+}
+
+/** Upstream double: accounts in `exhausted` refuse with the subscription's own 429 and deadline. */
 function mockUpstream(exhausted: Set<string>, respond: (request: Upstream) => Block) {
   const calls: (Upstream & { status: number })[] = [];
   globalThis.fetch = async (url, init) => {
     assert.match(String(url), /^https:\/\/(?:api\.anthropic\.com|chatgpt\.com)\//);
     const headers = h.toPlainHeaders(init?.headers);
     const body = JSON.parse(String(init?.body));
-    const account = String(url).includes("chatgpt.com") ? "Codex" : headers["x-api-key"];
+    const account = String(url).includes("chatgpt.com")
+      ? "Codex"
+      : String(headers.authorization).replace(/^Bearer /i, "");
     const request = { account, model: String(body.model), body };
     const status = exhausted.has(account) ? 429 : 200;
     calls.push({ ...request, status });
@@ -127,7 +143,7 @@ function mockUpstream(exhausted: Set<string>, respond: (request: Upstream) => Bl
           message: "This request would exceed your account's rate limit. Please try again later.",
         },
       },
-      { status }
+      { status, headers: { "retry-after": String(RETRY_AFTER_SECONDS) } }
     );
   };
   return calls;
@@ -150,18 +166,6 @@ async function send(key: string, model: string, messages: Block[]) {
   );
 }
 
-async function resetQuota(connections: { id: string }[]) {
-  clearAllModelLockouts();
-  for (const { id } of connections) {
-    await updateProviderConnection(id, {
-      rateLimitedUntil: null,
-      errorCode: null,
-      lastError: null,
-      testStatus: "active",
-    });
-  }
-}
-
 /** Steps by account; the executor's own quick retries of one 429 on the same account count once. */
 const trail = (calls: { account: string; model: string; status: number }[]) =>
   calls
@@ -170,7 +174,8 @@ const trail = (calls: { account: string; model: string; status: number }[]) =>
 const question = { role: "user", content: "continue the mission" };
 
 for (const model of [OPUS, PREVIOUS_OPUS]) {
-  test(`quota exhausted: ${model} moves to the next subscription and keeps its model`, async () => {
+  test(`quota exhausted: ${model} moves to the next subscription and keeps its model`, async (t) => {
+    simulatedClock(t);
     const { key } = await pool();
     const calls = mockUpstream(new Set(["A"]), () => text("done"));
     const response = await send(key.key, model, [question]);
@@ -181,27 +186,36 @@ for (const model of [OPUS, PREVIOUS_OPUS]) {
   });
 }
 
-test("quota exhausted everywhere: Opus 5.6 waits, says when, and never becomes Fable or Codex", async () => {
-  const { claude, key } = await pool();
+test("quota exhausted everywhere: Opus 5.6 waits, says when, and never becomes Fable or Codex", async (t) => {
+  simulatedClock(t);
+  const { key } = await pool();
   const exhausted = new Set(["A", "B", "C"]);
   const calls = mockUpstream(exhausted, () => text("done"));
   const response = await send(key.key, OPUS, [question]);
   assert.equal(response.status, 429);
-  assert.ok(Number(response.headers.get("retry-after")) > 0);
+  assert.equal(Number(response.headers.get("retry-after")), RETRY_AFTER_SECONDS);
   const { continuity } = await response.json();
   assert.equal(continuity.requested_model, OPUS);
   assert.equal(continuity.pool_rate_limited, true);
-  assert.ok(Date.parse(continuity.pool_eligible_at) > Date.now());
+  const eligibleAt = Date.parse(continuity.pool_eligible_at);
+  assert.equal(eligibleAt, Date.now() + RETRY_AFTER_SECONDS * 1000);
   assert.equal(continuity.model_fallback, undefined);
   assert.deepEqual(trail(calls), [`A ${OPUS} 429`, `B ${OPUS} 429`, `C ${OPUS} 429`]);
 
   exhausted.clear();
-  await resetQuota(claude);
+  const sent = calls.length;
+  t.mock.timers.setTime(eligibleAt - 60_000);
+  assert.equal((await send(key.key, OPUS, [question])).status, 429);
+  assert.equal(calls.length, sent, "no account may be tried before the announced deadline");
+  t.mock.timers.setTime(eligibleAt + 1000);
   assert.equal((await send(key.key, OPUS, [question])).status, 200);
   assert.equal(trail(calls).at(-1), `A ${OPUS} 200`);
 });
 
+type Refusal = { status: number; continuity?: Record<string, unknown> };
+
 async function serveGateway() {
+  const refusals: Refusal[] = [];
   const { POST } = await import("../../src/app/api/v1/messages/route.ts");
   const server = createServer(async (req, res) => {
     const { pathname } = new URL(req.url ?? "/", "http://localhost");
@@ -224,10 +238,15 @@ async function serveGateway() {
       const auth = await runAuthzPipeline(request, { enforce: true });
       const response =
         auth && !auth.headers.get("x-middleware-next") ? auth : await POST(request, {});
+      if (!response.ok) {
+        const { continuity } = await response.clone().json();
+        refusals.push({ status: response.status, continuity });
+      }
       res.writeHead(response.status, Object.fromEntries(response.headers));
       if (response.body) Readable.fromWeb(response.body as never).pipe(res);
       else res.end();
     } catch {
+      refusals.push({ status: 500 });
       res.writeHead(500).end();
     }
   });
@@ -239,6 +258,7 @@ async function serveGateway() {
   assert.ok(address && typeof address !== "string");
   return {
     url: `http://127.0.0.1:${address.port}`,
+    refusals,
     async close() {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -250,27 +270,29 @@ const claudeBinary = process.env.OMNIROUTE_TEST_CLAUDE_BINARY;
 test(
   "Claude Code: one mission crosses an exhausted account, waits out an empty pool and resumes",
   { skip: !claudeBinary },
-  async () => {
-    const { claude, key } = await pool();
+  async (t) => {
+    simulatedClock(t);
+    const { key } = await pool();
     const marker = `${process.env.DATA_DIR}/mission-checkpoint.txt`;
     writeFileSync(marker, "CHECKPOINT_7341");
+    // The tool leaves one line per real execution, whatever the conversation says.
+    const ledger = `${process.env.DATA_DIR}/mission-ledger.txt`;
+    const command = `cat "${marker}" && echo ran >> "${ledger}"`;
     const exhausted = new Set<string>();
-    let toolCalls = 0;
     const calls = mockUpstream(exhausted, ({ body }) => {
       const history = JSON.stringify(body.messages);
       if (history.includes("STEP_THREE")) return text("mission finished");
       if (history.includes("STEP_TWO")) return text("second step done");
       if (history.includes("CHECKPOINT_7341")) return text("first step done");
-      toolCalls++;
       // The subscription runs out right after asking for the tool: its result needs account B.
       exhausted.add("A");
-      return { type: "tool_use", id: "toolu_mission", name: "Read", input: { file_path: marker } };
+      return { type: "tool_use", id: "toolu_mission", name: "Bash", input: { command } };
     });
     const gateway = await serveGateway();
     const session = randomUUID();
     const run = async (prompt: string, ...flags: string[]) => {
-      const args = ["-p", prompt, "--model", `claude/${OPUS}`, "--tools", "Read"];
-      args.push("--allowedTools", "Read", "--setting-sources", "", "--strict-mcp-config");
+      const args = ["-p", prompt, "--model", `claude/${OPUS}`, "--tools", "Bash"];
+      args.push("--allowedTools", "Bash", "--setting-sources", "", "--strict-mcp-config");
       args.push("--settings", '{"disableAllHooks":true}', "--output-format", "json", ...flags);
       const outcome = await promisify(execFile)(claudeBinary!, args, {
         cwd: process.env.DATA_DIR,
@@ -306,19 +328,32 @@ test(
       const blocked = await run("STEP_TWO: go on.", "--resume", session);
       assert.equal(blocked.is_error, true);
       assert.equal(blocked.session_id, session);
+      assert.deepEqual(trail(calls).slice(3), [`B ${OPUS} 429`, `C ${OPUS} 429`]);
+      assert.ok(gateway.refusals.length > 0);
+      for (const { status, continuity } of gateway.refusals) {
+        assert.equal(status, 429);
+        assert.equal(continuity?.requested_model, OPUS);
+        assert.equal(continuity?.pool_rate_limited, true);
+        assert.equal(continuity?.model_fallback, undefined);
+      }
 
       exhausted.clear();
-      await resetQuota(claude);
+      const eligibleAt = Date.parse(String(gateway.refusals.at(-1)?.continuity?.pool_eligible_at));
+      assert.equal(eligibleAt, Date.now() + RETRY_AFTER_SECONDS * 1000);
+      t.mock.timers.setTime(eligibleAt + 1000);
+      const refused = gateway.refusals.length;
       const resumed = await run("STEP_THREE: finish.", "--resume", session);
       assert.equal(resumed.is_error, false, resumed.result);
       assert.equal(resumed.session_id, session);
       assert.match(resumed.result, /mission finished/);
+      assert.equal(gateway.refusals.length, refused);
 
       const history = JSON.stringify(calls.at(-1)?.body.messages);
       for (const step of ["STEP_ONE", "CHECKPOINT_7341", "first step done", "STEP_TWO"]) {
         assert.ok(history.includes(step), `${step} missing from the resumed conversation`);
       }
-      assert.equal(toolCalls, 1, "the completed tool must not run again");
+      assert.equal(history.split('"type":"tool_result"').length - 1, 1);
+      assert.equal(readFileSync(ledger, "utf8"), "ran\n", "the completed tool must not run again");
       assert.deepEqual([...new Set(calls.map(({ model }) => model))], [OPUS]);
     } finally {
       await gateway.close();
