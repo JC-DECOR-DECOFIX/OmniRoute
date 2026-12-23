@@ -303,7 +303,8 @@ test(
     writeFileSync(marker, "CHECKPOINT_7341");
     // The tool leaves one line per real execution, whatever the conversation says.
     const ledger = `${process.env.DATA_DIR}/mission-ledger.txt`;
-    const command = `cat "${marker}" && echo ran >> "${ledger}"`;
+    // Fixed relative names: the CLI runs in DATA_DIR and no path enters the shell command.
+    const command = "cat mission-checkpoint.txt && echo ran >> mission-ledger.txt";
     const exhausted = new Set<string>();
     const calls = mockUpstream(exhausted, ({ body }) => {
       const history = JSON.stringify(body.messages);

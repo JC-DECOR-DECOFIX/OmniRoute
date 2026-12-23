@@ -22,7 +22,7 @@ export async function registerClaudeModelFallbackCases({
     headers?: Record<string, string>
   ) => Promise<Response>;
 }) {
-  // ── Model fallback: Fable 5.2 → Opus 5.5 when the whole pool is rate-limited for Fable ─────────
+  // ── Model fallback: Fable 5.2 → Opus 5.6 when the whole pool is rate-limited for Fable ─────────
 
   const FABLE = "claude-fable-5-2";
   const OPUS = "claude-opus-5-6";
