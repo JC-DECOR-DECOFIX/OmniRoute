@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
@@ -33,10 +34,23 @@ async function withEnv(fn: (dataDir: string) => Promise<void>) {
   }
 }
 
+/**
+ * Without a PID file, stop falls back to the port. The default one may belong to a live OmniRoute
+ * or to a tunnel to it, so a test must never let the fallback reach it.
+ */
+async function unusedPort(): Promise<number> {
+  const server = net.createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as net.AddressInfo;
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
 test("stop returns 0 when no server is running (no PID file)", async () => {
+  const port = await unusedPort();
   await withEnv(async () => {
     const { runStopCommand } = await import("../../bin/cli/commands/stop.mjs");
-    const result = await runStopCommand({});
+    const result = await runStopCommand({ port });
     assert.equal(result, 0);
   });
 });

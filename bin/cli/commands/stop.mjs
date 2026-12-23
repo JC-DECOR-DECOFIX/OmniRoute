@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import path from "node:path";
 import { promisify } from "node:util";
 import {
   readPidFile,
@@ -113,10 +114,14 @@ export async function killByPort(port, deps = {}) {
   return killByPortPosix(port, { exec, kill, running, wait });
 }
 
+/**
+ * Only the listener is a server. A bare `lsof -ti :PORT` also prints every process with an open
+ * connection to the port, so it used to terminate the clients too: coding agents mid-turn.
+ */
 async function killByPortPosix(port, { exec, kill, running, wait }) {
   let pids = [];
   try {
-    const { stdout } = await exec("lsof", ["-ti", `:${port}`]);
+    const { stdout } = await exec("lsof", ["-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"]);
     pids = stdout
       .trim()
       .split("\n")
@@ -125,7 +130,23 @@ async function killByPortPosix(port, { exec, kill, running, wait }) {
   } catch {
     // lsof not available or no process on port
   }
-  return terminatePids(pids, { kill, running, wait });
+  const servers = [];
+  for (const pid of pids) {
+    if (!(await isSshForward(pid, exec))) servers.push(pid);
+  }
+  const stopped = await terminatePids(servers, { kill, running, wait });
+  // A forward left in place still holds the port, so it was not freed.
+  return stopped && servers.length === pids.length;
+}
+
+/** An `ssh -L` listener leads to an OmniRoute on another machine; it is not ours to stop. */
+async function isSshForward(pid, exec) {
+  try {
+    const { stdout } = await exec("ps", ["-p", String(pid), "-o", "comm="]);
+    return path.basename(stdout.trim()) === "ssh";
+  } catch {
+    return false;
+  }
 }
 
 async function killByPortWin32(port, { exec, kill, running, wait }) {
