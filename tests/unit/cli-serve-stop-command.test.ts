@@ -33,21 +33,42 @@ async function withEnv(fn: (dataDir: string) => Promise<void>) {
   }
 }
 
+/**
+ * Without a PID file, stop falls back to the port, which may belong to a live OmniRoute or to a
+ * tunnel to it. These tests replace the system commands and signals, so nothing real is reached.
+ */
+function isolated() {
+  const commands: string[] = [];
+  return {
+    commands,
+    deps: {
+      platform: "darwin",
+      execFileAsync: async (cmd: string) => {
+        commands.push(cmd);
+        return { stdout: "", stderr: "" };
+      },
+      processKill: () => assert.fail("no process may be signalled"),
+    },
+  };
+}
+
 test("stop returns 0 when no server is running (no PID file)", async () => {
   await withEnv(async () => {
     const { runStopCommand } = await import("../../bin/cli/commands/stop.mjs");
-    const result = await runStopCommand({});
-    assert.equal(result, 0);
+    const { commands, deps } = isolated();
+    assert.equal(await runStopCommand({}, deps), 0);
+    assert.deepEqual(commands, ["lsof"]);
   });
 });
 
-test("stop returns 0 when PID file exists but process is gone", async (t) => {
+test("stop returns 0 when PID file exists but process is gone", async () => {
   await withEnv(async (dataDir) => {
-    const pidPath = path.join(dataDir, "server.pid");
-    fs.writeFileSync(pidPath, "999999999", "utf8");
+    fs.mkdirSync(path.join(dataDir, "server"));
+    fs.writeFileSync(path.join(dataDir, "server", ".pid"), "999999999", "utf8");
 
     const { runStopCommand } = await import("../../bin/cli/commands/stop.mjs");
-    const result = await runStopCommand({});
-    assert.equal(result, 0);
+    const { commands, deps } = isolated();
+    assert.equal(await runStopCommand({}, deps), 0);
+    assert.deepEqual(commands, [], "a stale PID file must not lead to the port fallback");
   });
 });
