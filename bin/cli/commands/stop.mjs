@@ -22,7 +22,7 @@ export function registerStop(program) {
     });
 }
 
-export async function runStopCommand(opts = {}) {
+export async function runStopCommand(opts = {}, deps = {}) {
   const pid = readPidFile("server");
   // #9455: when the server was started with a supervisor (the default), killing only
   // the child lets the supervisor respawn it immediately. The supervisor's PID is
@@ -73,7 +73,7 @@ export async function runStopCommand(opts = {}) {
         process.kill(supervisorPid, "SIGTERM");
       } catch {}
     }
-    const portFreed = await killByPort(port);
+    const portFreed = await killByPort(port, deps);
     killAllSubprocesses();
     cleanupPidFile("server");
     cleanupPidFile("supervisor");
@@ -113,10 +113,14 @@ export async function killByPort(port, deps = {}) {
   return killByPortPosix(port, { exec, kill, running, wait });
 }
 
+/**
+ * Only the listener is a server. A bare `lsof -ti :PORT` also prints every process with an open
+ * connection to the port, so it used to terminate the clients too: coding agents mid-turn.
+ */
 async function killByPortPosix(port, { exec, kill, running, wait }) {
   let pids = [];
   try {
-    const { stdout } = await exec("lsof", ["-ti", `:${port}`]);
+    const { stdout } = await exec("lsof", ["-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"]);
     pids = stdout
       .trim()
       .split("\n")

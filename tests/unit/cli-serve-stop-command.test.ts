@@ -33,21 +33,47 @@ async function withEnv(fn: (dataDir: string) => Promise<void>) {
   }
 }
 
+/**
+ * Without a PID file, stop falls back to the port, which may belong to a live OmniRoute or to a
+ * tunnel to it. These tests replace the system commands and signals, so nothing real is reached.
+ */
+function isolated() {
+  const commands: string[] = [];
+  const signals: number[] = [];
+  return {
+    commands,
+    signals,
+    deps: {
+      platform: "darwin",
+      execFileAsync: async (cmd: string) => {
+        commands.push(cmd);
+        // What execFile does when lsof finds no listener.
+        throw Object.assign(new Error("Command failed: lsof"), { code: 1, stdout: "", stderr: "" });
+      },
+      processKill: (pid: number) => signals.push(pid),
+    },
+  };
+}
+
 test("stop returns 0 when no server is running (no PID file)", async () => {
   await withEnv(async () => {
     const { runStopCommand } = await import("../../bin/cli/commands/stop.mjs");
-    const result = await runStopCommand({});
-    assert.equal(result, 0);
+    const { commands, signals, deps } = isolated();
+    assert.equal(await runStopCommand({}, deps), 0);
+    assert.deepEqual(commands, ["lsof"]);
+    assert.deepEqual(signals, []);
   });
 });
 
-test("stop returns 0 when PID file exists but process is gone", async (t) => {
+test("stop returns 0 when PID file exists but process is gone", async () => {
   await withEnv(async (dataDir) => {
-    const pidPath = path.join(dataDir, "server.pid");
-    fs.writeFileSync(pidPath, "999999999", "utf8");
+    fs.mkdirSync(path.join(dataDir, "server"));
+    fs.writeFileSync(path.join(dataDir, "server", ".pid"), "999999999", "utf8");
 
     const { runStopCommand } = await import("../../bin/cli/commands/stop.mjs");
-    const result = await runStopCommand({});
-    assert.equal(result, 0);
+    const { commands, signals, deps } = isolated();
+    assert.equal(await runStopCommand({}, deps), 0);
+    assert.deepEqual(commands, [], "a stale PID file must not lead to the port fallback");
+    assert.deepEqual(signals, []);
   });
 });

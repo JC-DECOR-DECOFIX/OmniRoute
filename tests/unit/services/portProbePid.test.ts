@@ -10,7 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:net";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -120,6 +120,25 @@ test("resolvePortPid finds the pid holding a port", async () => {
     assert.equal(await resolvePortPid(29994), process.pid);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("resolvePortPid asks lsof for the listener, not for the clients of the port", async (t) => {
+  // The supervisor may terminate this pid. A fake lsof makes the check independent of the tools
+  // installed here and of the order in which the real one prints the pids.
+  if (process.platform === "win32") return t.skip("POSIX only");
+  const shim = mkdtempSync(path.join(tmpdir(), "portprobe-lsof-"));
+  const originalPath = process.env.PATH;
+  try {
+    const script = '#!/bin/sh\necho "$@" > "${0%/*}/args"\necho 596922\n';
+    writeFileSync(path.join(shim, "lsof"), script, { mode: 0o755 });
+    process.env.PATH = `${shim}${path.delimiter}${originalPath}`;
+    assert.equal(await resolvePortPid(29991), 596922);
+    const args = readFileSync(path.join(shim, "args"), "utf8").trim();
+    assert.equal(args, "-nP -t -iTCP:29991 -sTCP:LISTEN");
+  } finally {
+    process.env.PATH = originalPath;
+    rmSync(shim, { recursive: true, force: true });
   }
 });
 
